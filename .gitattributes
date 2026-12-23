@@ -1,0 +1,12 @@
+* text=auto
+*.cmd text eol=crlf
+*.js text eol=lf
+*.mjs text eol=lf
+*.jpg binary
+*.png binary
+*.bin binary
+*.hdr binary
+*.ttf binary
+public/lib/** linguist-vendored
+vendor/** linguist-vendored
+docs/** linguist-documentation

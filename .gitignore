@@ -1,0 +1,13 @@
+# Local development and generated archives
+node_modules/
+coverage/
+*.log
+*.zip
+*.pid
+.env
+.env.*
+!.env.example
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/

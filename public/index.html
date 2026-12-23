@@ -1,0 +1,68 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <meta name="theme-color" content="#090a09" />
+    <title>寂宅 · HUSH</title>
+    <link
+      rel="icon"
+      href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Cpath fill='%23903020' d='M2 2h28v28H2z'/%3E%3Cpath fill='none' stroke='white' d='M6 14L16 6l10 8M9 12v14h14V12M16 15v11'/%3E%3C/svg%3E"
+    />
+    <link rel="stylesheet" href="style.css" />
+    <script type="importmap">
+      { "imports": { "three": "./lib/three.module.js" } }
+    </script>
+  </head>
+  <body>
+    <canvas id="game" tabindex="0"></canvas>
+    <div id="shade"></div>
+    <section id="main" hidden>
+      <div class="title">
+        <div class="logo" role="img" aria-label="寂宅">
+          <i>禁<br />声</i>
+        </div>
+        <div class="sub"><b></b>HUSH<b></b></div>
+      </div>
+      <nav id="options">
+        <button id="solo" class="current"><i data-icon="enter"></i>单人游戏</button>
+        <button id="multi"><i data-icon="team"></i>多人联机</button>
+        <button id="settings"><i data-icon="gear"></i>游戏设置</button>
+        <button id="help"><i data-icon="book"></i>操作指南</button>
+      </nav>
+    </section>
+    <footer id="footer" hidden>
+      <div class="advice"><i data-icon="phones"></i>建议佩戴耳机游玩</div>
+      <div class="controls">
+        <button id="sound" aria-label="环境音" title="环境音" data-icon="volume"></button
+        ><button id="screen" aria-label="全屏" title="全屏" data-icon="screen"></button
+        ><span>V 1.0.0</span>
+      </div>
+    </footer>
+    <div id="load">
+      <img src="art/title.png" alt="寂宅" />
+      <div class="loading"><b></b></div>
+      <p>正在进入老宅</p>
+    </div>
+    <section id="hud" hidden>
+      <div id="place">
+        <div><em></em> <span id="room"></span></div>
+        <small id="task"></small>
+      </div>
+      <div id="network"></div>
+      <div id="cross"></div>
+      <div id="aim"></div>
+      <div id="toast"></div>
+      <div id="bag"></div>
+      <div id="noise">
+        <i data-icon="ear"></i>
+        <div></div>
+      </div>
+      <div id="charge"><i data-icon="battery"></i><span></span></div>
+      <div id="pointer" hidden>点击锁定鼠标　·　或按住左键环视</div>
+    </section>
+    <div id="fade"></div>
+    <section id="overlay" hidden><article id="dialog"></article></section>
+    <script type="module" src="src/game.js"></script>
+  </body>
+</html>

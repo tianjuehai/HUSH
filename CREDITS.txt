@@ -1,0 +1,58 @@
+HUSH / 寂宅
+
+Open Access artwork — The Metropolitan Museum of Art, CC0
+https://www.metmuseum.org/about-the-met/policies-and-documents/open-access
+Photographs, maps, models, HDRI — Poly Haven, CC0 https://polyhaven.com/license
+
+Portrait of a Carthusian — Petrus Christus https://www.metmuseum.org/art/collection/search/435896
+Self-Portrait — Rembrandt (Rembrandt van Rijn) https://www.metmuseum.org/art/collection/search/437397
+Juan de Pareja (ca. 1608–1670) — Velázquez (Diego Rodríguez de Silva y Velázquez) https://www.metmuseum.org/art/collection/search/437869
+Bouquet of Flowers in a Vase — Vincent van Gogh https://www.metmuseum.org/art/collection/search/436525
+The Dancing Class — Edgar Degas https://www.metmuseum.org/art/collection/search/436141
+The Penitence of Saint Jerome — Joachim Patinir https://www.metmuseum.org/art/collection/search/437261
+The Flight into Egypt — Luca Giordano https://www.metmuseum.org/art/collection/search/436503
+The Spanish Singer — Edouard Manet https://www.metmuseum.org/art/collection/search/436944
+Roses — Vincent van Gogh https://www.metmuseum.org/art/collection/search/436534
+Wheat Field with Cypresses — Vincent van Gogh https://www.metmuseum.org/art/collection/search/436535
+Johann I (1468–1532), the Constant, Elector of Saxony — Lucas Cranach the Elder and Workshop https://www.metmuseum.org/art/collection/search/436045
+https://polyhaven.com/a/blue_plaster_weathered  |  Amal Kumar
+https://polyhaven.com/a/brown_leather  |  Rob Tuytel
+https://polyhaven.com/a/damaged_plaster  |  Amal Kumar
+https://polyhaven.com/a/dark_paneled_wood  |  Dimitrios Savva
+https://polyhaven.com/a/dark_wood  |  Dario Barresi, Dimitrios Savva, Rico Cilliers
+https://polyhaven.com/a/decrepit_wallpaper  |  Rob Tuytel
+https://polyhaven.com/a/dirty_carpet  |  Rohit Seervi
+https://polyhaven.com/a/fabric_pattern_05  |  Rob Tuytel
+https://polyhaven.com/a/old_mosaic_floor  |  Amal Kumar
+https://polyhaven.com/a/old_wooden_floor_02  |  Charlotte Baglioni, Jenelle van Heerden
+https://polyhaven.com/a/painted_plaster_wall  |  Amal Kumar
+https://polyhaven.com/a/peeling_painted_wall  |  Dimitrios Savva
+https://polyhaven.com/a/plank_flooring  |  Dario Barresi, Dimitrios Savva, Rico Cilliers
+https://polyhaven.com/a/plank_flooring_03  |  Jenelle van Heerden, Matterfield
+https://polyhaven.com/a/rusty_metal  |  Rob Tuytel
+https://polyhaven.com/a/rusty_metal_02  |  Rob Tuytel
+https://polyhaven.com/a/ArmChair_01  |  Kirill Sannikov
+https://polyhaven.com/a/hanging_picture_frame_01  |  James Ray Cock
+https://polyhaven.com/a/old_bed_frame  |  Luca B
+https://polyhaven.com/a/painted_wooden_chair_02  |  Kirill Sannikov
+https://polyhaven.com/a/painted_wooden_nightstand  |  Kirill Sannikov
+https://polyhaven.com/a/potted_plant_02  |  Rico Cilliers
+https://polyhaven.com/a/small_wooden_table_01  |  Ulan Cabanilla
+https://polyhaven.com/a/sofa_03  |  Fran Calvente
+https://polyhaven.com/a/television_02  |  Benny Weimer
+https://polyhaven.com/a/vintage_cabinet_01  |  Rico Cilliers
+https://polyhaven.com/a/vintage_day_bed  |  Aron Łyczek
+https://polyhaven.com/a/vintage_flashlight  |  Omar M. El-Safy
+https://polyhaven.com/a/vintage_grandfather_clock_01  |  Yann Kervran, James Ray Cock
+https://polyhaven.com/a/vintage_oil_lamp  |  Monsta3D
+https://polyhaven.com/a/vintage_suitcase  |  Maximilian Schuster
+https://polyhaven.com/a/vintage_wooden_drawer_01  |  James Ray Cock
+https://polyhaven.com/a/wheelchair_01  |  Garreth Dean
+https://polyhaven.com/a/wooden_bookshelf_worn  |  Ulan Cabanilla
+https://polyhaven.com/a/wooden_crate_01  |  James Ray Cock
+https://polyhaven.com/a/wooden_ladder_02  |  JN_3DPRINTINGNERD
+https://polyhaven.com/a/old_room  |  Sergej Majboroda
+
+Ma Shan Zheng (subset) — OFL, see public/art/OFL.txt
+Three.js r180 — MIT, see public/lib/LICENSE
+ws — MIT, see vendor/ws/LICENSE

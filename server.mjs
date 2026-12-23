@@ -1,0 +1,202 @@
+import { createServer } from 'node:http';
+import { readFile } from 'node:fs/promises';
+import { fileURLToPath } from 'node:url';
+import { resolve, sep, extname } from 'node:path';
+import { networkInterfaces } from 'node:os';
+import { spawn } from 'node:child_process';
+import { randomUUID, randomInt } from 'node:crypto';
+import { WebSocketServer } from './vendor/ws/wrapper.mjs';
+import { House, move, clamp } from './public/src/house.js';
+const base = fileURLToPath(new URL('./public/', import.meta.url));
+const types = {
+  '.js': 'text/javascript',
+  '.html': 'text/html',
+  '.css': 'text/css',
+  '.json': 'application/json',
+  '.jpg': 'image/jpeg',
+  '.png': 'image/png',
+  '.gltf': 'model/gltf+json',
+  '.ttf': 'font/ttf',
+  '.svg': 'image/svg+xml',
+};
+const server = createServer(async (req, res) => {
+  try {
+    let path = decodeURIComponent(new URL(req.url, 'http://localhost').pathname);
+    if (path === '/health') {
+      res.end('HUSH-1');
+      return;
+    }
+    let name = resolve(base, '.' + (path === '/' ? '/index.html' : path));
+    if (!name.startsWith(base)) throw Error();
+    let data = await readFile(name);
+    res.setHeader('Content-Type', types[extname(name)] || 'application/octet-stream');
+    res.setHeader(
+      'Cache-Control',
+      name.includes(sep + 'art' + sep) || name.includes(sep + 'lib' + sep)
+        ? 'public,max-age=3600'
+        : 'no-store',
+    );
+    res.end(data);
+  } catch {
+    res.writeHead(404);
+    res.end();
+  }
+});
+const wss = new WebSocketServer({
+  server,
+  path: '/house',
+  maxPayload: 2048,
+  verifyClient: ({ origin, req }) => {
+    try {
+      return !origin || new URL(origin).host === req.headers.host;
+    } catch {
+      return false;
+    }
+  },
+});
+// The HTTP server below handles occupied ports, which ws also forwards.
+wss.on('error', (err) => {
+  if (!['EADDRINUSE', 'EACCES'].includes(err.code)) console.error(err);
+});
+const rooms = new Map();
+function send(ws, x) {
+  if (ws.readyState === 1) ws.send(JSON.stringify(x));
+}
+wss.on('connection', (ws) => {
+  let room,
+    id = randomUUID().slice(0, 8);
+  ws.id = id;
+  ws.input = {};
+  ws.on('error', () => ws.terminate());
+  ws.on('message', (raw) => {
+    try {
+      let m = JSON.parse(raw);
+      if (!room) {
+        if (m.op !== 'join') return;
+        const solo = !!m.solo;
+        let code = String(m.code || '').trim();
+        let r = rooms.get(code);
+        if (!code) {
+          do {
+            code = String(randomInt(10000, 100000));
+          } while (rooms.has(code));
+          r = { code, solo, game: new House(), sockets: new Set(), paused: false };
+          rooms.set(code, r);
+        } else if (!r || r.solo || r.sockets.size >= 4 || r.game.state.won || r.game.state.lost) {
+          send(ws, { error: '房间不存在、已满员或已结束' });
+          return;
+        }
+        room = r;
+        room.sockets.add(ws);
+        let name =
+          String(m.name || '')
+            .trim()
+            .slice(0, 12) || '访客 ' + room.sockets.size;
+        room.game.add(id, name);
+        send(ws, { id, solo, code });
+        room.game.emit('join', solo ? '' : name + ' 进入了老宅');
+        return;
+      }
+      let g = room.game,
+        p = g.players[id];
+      if (m.op === 'pause' && room.solo) room.paused = !!m.value;
+      if (m.op === 'input' && !p.dead) {
+        if (Number.isFinite(m.yaw) && Number.isFinite(m.pitch)) {
+          p.yaw = m.yaw;
+          p.pitch = clamp(m.pitch, -1.48, 1.48);
+        }
+        ws.input = {
+          fw: clamp(Number(m.fw) || 0, -1, 1),
+          rt: clamp(Number(m.rt) || 0, -1, 1),
+          run: !!m.run,
+          crouch: !!m.crouch,
+          jump: !!(m.jump || ws.input.jump),
+        };
+        ws.last = Date.now();
+      }
+      if (
+        m.op === 'act' &&
+        !room.paused &&
+        Date.now() - (ws.action || 0) > (m.arg?.confirm || m.arg?.code ? 30 : 100)
+      ) {
+        ws.action = Date.now();
+        g.action(id, m.verb, m.arg);
+      }
+    } catch {
+      ws.close();
+    }
+  });
+  ws.on('close', () => {
+    if (room) {
+      room.sockets.delete(ws);
+      delete room.game.players[id];
+      if (!room.sockets.size) rooms.delete(room.code);
+    }
+  });
+});
+let frame = 0,
+  last = performance.now();
+setInterval(() => {
+  let now = performance.now(),
+    dt = Math.min(0.05, (now - last) * 0.001);
+  last = now;
+  frame++;
+  for (const r of rooms.values()) {
+    const g = r.game;
+    if (!r.paused && !g.state.won && !g.state.lost) {
+      for (const ws of r.sockets) {
+        let p = g.players[ws.id];
+        if (Date.now() - ws.last > 400) ws.input = {};
+        if (move(p, ws.input, dt, g.state)) g.footfall(p, true);
+        ws.input.jump = false;
+      }
+      g.tick(dt);
+    }
+    if (frame % 3 === 0) {
+      let msg = JSON.stringify({ s: g.state, players: g.players, events: g.events });
+      g.events = [];
+      for (const ws of r.sockets) if (ws.readyState === 1 && ws.bufferedAmount < 128000) ws.send(msg);
+    }
+  }
+}, 16);
+const host = process.env.HOST || '0.0.0.0';
+const startPort = process.env.PORT === '0' ? 0 : Number(process.env.PORT) || 4173;
+let port = startPort;
+function openBrowser(url) {
+  if (process.argv.includes('--open') && process.platform === 'win32')
+    spawn('rundll32.exe', ['url.dll,FileProtocolHandler', url], {
+      windowsHide: true,
+      stdio: 'ignore',
+    }).unref();
+}
+server.on('error', async (err) => {
+  // Let the OS choose a usable port if Windows reserves the requested one.
+  if (err.code === 'EACCES' && port !== 0) {
+    console.log(`Port ${port} unavailable. Requesting an automatic port.`);
+    port = 0;
+    server.listen(port, host);
+    return;
+  }
+  if (err.code !== 'EADDRINUSE' || !port) throw err;
+  const url = 'http://127.0.0.1:' + port + '/';
+  try {
+    const response = await fetch(url + 'health', { signal: AbortSignal.timeout(900) });
+    if ((await response.text()) === 'HUSH-1') {
+      console.log('Already running  ' + url);
+      openBrowser(url);
+      setTimeout(() => process.exit(0), 150);
+      return;
+    }
+  } catch {}
+  port = port >= startPort + 8 ? 0 : port + 1;
+  server.listen(port, host);
+});
+server.listen(port, host, () => {
+  const port = server.address().port,
+    url = 'http://127.0.0.1:' + port + '/';
+  console.log('HUSH  /  ' + url);
+  for (let net of Object.values(networkInterfaces()).flat())
+    if (net.family === 'IPv4' && !net.internal && (host === '0.0.0.0' || host === net.address))
+      console.log('LAN      http://' + net.address + ':' + port + '/');
+  openBrowser(url);
+});
