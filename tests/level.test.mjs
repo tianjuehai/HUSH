@@ -89,10 +89,10 @@ test('hearing, pursuit, failed escape, and one surviving teammate', () => {
   m.yaw = 0;
   g.tick(dt);
   assert.equal(m.mode, 'pursue');
-  run(g, p, 95);
+  run(g, p, 190);
   assert(p.dead && !s.lost);
   Object.assign(b, { x: m.x, z: m.z, f: m.f });
-  g.tick(dt);
+  run(g, b, 165);
   assert(b.dead && s.lost);
 });
 test('alarm rejects wrong code, exit requires the shared key', () => {

@@ -1,3 +1,4 @@
+import { teamRenderer } from './avatar.js';
 import * as T from 'three';
 import { GLTFLoader } from '../lib/loaders/GLTFLoader.js';
 import { HDRLoader } from '../lib/loaders/HDRLoader.js';
@@ -5,6 +6,7 @@ import { RoundedBoxGeometry } from '../lib/geometries/RoundedBoxGeometry.js';
 import { mergeGeometries } from '../lib/utils/BufferGeometryUtils.js';
 import {
   H,
+  wardrobes,
   walls,
   doors,
   stairs,
@@ -15,8 +17,10 @@ import {
   portraits,
   rugs,
   altitude,
+  zoneOf,
 } from './plan.js';
 import { clamp } from './house.js';
+import { roomShadows } from './room-shadows.js';
 const pi = Math.PI,
   R = pi / 2,
   V = T.Vector3,
@@ -190,7 +194,41 @@ function bake(g) {
     }
   }
 }
-export async function makeWorld(progress) {
+// Downsize each *source* once (glTF often reuses it for several PBR channels).
+// Keep the replacement CPU image alive for WebGL context restoration.
+async function fitTextures(textures, limit) {
+  const byImage = new Map();
+  for (const tex of textures) {
+    const img = tex.image;
+    if (!img || Math.max(img.width, img.height) <= limit) continue;
+    if (!byImage.has(img)) byImage.set(img, new Set());
+    byImage.get(img).add(tex.source);
+  }
+  for (const [img, sources] of byImage) {
+    const k = limit / Math.max(img.width, img.height),
+      w = Math.round(img.width * k),
+      h = Math.round(img.height * k);
+    let small;
+    if (typeof ImageBitmap !== 'undefined' && img instanceof ImageBitmap) {
+      small = await createImageBitmap(img, {
+        resizeWidth: w,
+        resizeHeight: h,
+        resizeQuality: 'high',
+        colorSpaceConversion: 'none',
+      });
+      img.close();
+    } else {
+      small = document.createElement('canvas');
+      small.width = w;
+      small.height = h;
+      const ctx = small.getContext('2d');
+      ctx.imageSmoothingQuality = 'high';
+      ctx.drawImage(img, 0, 0, w, h);
+    }
+    for (const source of sources) source.data = small;
+  }
+}
+export async function makeWorld(progress, quality = 1) {
   let seed = 817;
   const rand = () => (seed = (1664525 * seed + 1013904223) >>> 0) / 4294967296,
     one = (a) => a[Math.floor(rand() * a.length)];
@@ -208,18 +246,32 @@ export async function makeWorld(progress) {
     papers = [],
     rel = 'art/';
   let count = 0;
+  const low = quality === 0 || navigator.deviceMemory <= 4;
+  const mapSize = low ? 384 : quality === 2 ? 768 : 512;
   const map = async (s, color = true) => {
     let t = await loader.loadAsync(rel + s);
+    await fitTextures([t], color && !low ? 1024 : mapSize);
     t.wrapS = t.wrapT = T.RepeatWrapping;
     t.anisotropy = 4;
     if (color) t.colorSpace = T.SRGBColorSpace;
     return t;
   };
   const jobs = [
-    ...Object.entries(names).map(async ([k, v]) => {
+    async () => {
+      mat.canvas = await map('waxed-canvas.jpg');
+    },
+    async () => {
+      models.listener = (await gltf.loadAsync(rel + 'listener.glb')).scene;
+    },
+    async () => {
+      models.avatar = (await gltf.loadAsync(rel + 'wayfarer.glb')).scene;
+    },
+    ...Object.entries(names).map(([k, v]) => async () => {
       let obj = (await gltf.loadAsync(rel + v + '/' + v + '.gltf')).scene;
+      const textures = new Set();
       obj.traverse((o) => {
         if (o.isMesh) {
+          for (const value of Object.values(o.material)) if (value?.isTexture) textures.add(value);
           o.receiveShadow = true;
           o.castShadow = !o.material.transparent;
           o.userData.skip = true;
@@ -231,9 +283,10 @@ export async function makeWorld(progress) {
           if (o.material.name.includes('_flame')) o.material = basic(0xffc37e, 4);
         }
       });
+      await fitTextures(textures, k === 'torch' && !low ? 1024 : mapSize);
       models[k] = obj;
     }),
-    ...Object.entries(surfaces).map(async ([k, v]) => {
+    ...Object.entries(surfaces).map(([k, v]) => async () => {
       let [c, n, a] = await Promise.all([
         map(v + (k === 'cloth' ? '_col_03' : '_Diffuse') + '.jpg'),
         map(v + '_nor_gl.jpg', false),
@@ -251,10 +304,10 @@ export async function makeWorld(progress) {
         aoMapIntensity: 1.24,
       });
     }),
-    ...art.map(async (id, i) => {
+    ...art.map((id, i) => async () => {
       pics[i] = await map(id + '.jpg');
     }),
-    ...[0, 1, 2].map(async (i) => {
+    ...[0, 1, 2].map((i) => async () => {
       decals[i] = standard({
         map: await map('stain' + i + '.png'),
         transparent: true,
@@ -262,17 +315,26 @@ export async function makeWorld(progress) {
       });
       papers[i] = standard({ map: await map('loose' + i + '.jpg'), side: T.DoubleSide });
     }),
-    (async () => {
+    async () => {
       let env = await new HDRLoader().loadAsync(rel + 'old_room.hdr');
       env.mapping = T.EquirectangularReflectionMapping;
       scene.environment = env;
       scene.environmentIntensity = 0.115;
-    })(),
-    (async () => {
+    },
+    async () => {
       mat.rug = standard({ map: await map('runner.jpg'), roughness: 0.98 });
-    })(),
+    },
   ];
-  await Promise.all(jobs.map((j) => j.then(() => progress(++count / jobs.length))));
+  // Do not decode every room and all its surface maps simultaneously.
+  let cursor = 0;
+  await Promise.all(
+    Array.from({ length: low ? 2 : 4 }, async () => {
+      while (cursor < jobs.length) {
+        await jobs[cursor++]();
+        progress(++count / jobs.length);
+      }
+    }),
+  );
   const tint = (m, c) => {
     let n = m.clone();
     n.color.set(c);
@@ -322,6 +384,8 @@ export async function makeWorld(progress) {
     leaves = [],
     toggles = {},
     sources = [],
+    switches = [],
+    drawers = [],
     sparks = [],
     breakerHandles = [];
   let safeHinge,
@@ -425,8 +489,8 @@ export async function makeWorld(progress) {
             0.22 + rand() * 0.18,
             0.09,
           ).rotation.z = (rand() - 0.5) * 0.5;
-        plane(o, label('Ctrl  蹲行'), 0, 1.61, 0.094, 0.62, 0.15);
-        plane(o, label('Ctrl  蹲行'), 0, 1.61, -0.094, 0.62, 0.15, pi);
+        plane(o, label('C  蹲行'), 0, 1.61, 0.094, 0.62, 0.15);
+        plane(o, label('C  蹲行'), 0, 1.61, -0.094, 0.62, 0.15, pi);
       }
     }
     for (let i = 0; i < 28; i++) {
@@ -610,18 +674,41 @@ export async function makeWorld(progress) {
       box(g, ivory, x + 0.003, y + 0.023 + i * 0.045, z, 0.17, 0.031, 0.224, a);
     }
   }
-  for (let { f, type, x, z, a, s, y } of decor) {
+  // Existing glTF cabinets have separate parts with pivots at the hinges.
+  // Procedural drawers use the same time-based animation as those parts.
+  function slidingPart(o, i, swing = 0) {
+    o.traverse((c) => {
+      c.userData.skip = true;
+    });
+    drawers.push({ o, i, swing, z: o.position.z });
+  }
+  for (let { f, type, x, z, a, s, y, stash } of decor) {
     let g = group(fixed[f], x, y, z, a);
     g.scale.setScalar(s);
     let prop;
     if (models[type]) prop = model(g, type, 0, 0, 0);
+    if (type === 'night') slidingPart(prop.getObjectByName('painted_wooden_nightstand_drawer'), stash);
+    if (type === 'bureau') slidingPart(prop.getObjectByName('vintage_wooden_drawer_01_drawer02'), stash);
+    if (type === 'cabinet')
+      for (const [suffix, side] of [
+        ['06', -1],
+        ['07', 1],
+      ])
+        slidingPart(prop.getObjectByName('vintage_cabinet_01_door_' + suffix), stash, side);
     if (type === 'desk' || type === 'stand') {
       const w = type === 'desk' ? 1.56 : 0.79;
       box(g, oak, 0, 0.77, 0, w, 0.078, 0.74, 0, 0.012, 1.05);
       box(g, wood, 0, 0.653, 0, w - 0.07, 0.18, 0.65, 0, 0.009);
       for (let sign of [-1, 1]) {
-        box(g, oak, sign * w * 0.232, 0.66, 0.334, w * 0.439, 0.135, 0.041, 0, 0.01);
-        orb(g, gold, sign * w * 0.232, 0.66, 0.377, 0.024);
+        const drawer = group(g, sign * w * 0.232, 0.66, 0.334),
+          width = w * 0.439;
+        box(drawer, oak, 0, 0, 0, width, 0.135, 0.041, 0, 0.01);
+        orb(drawer, gold, 0, 0, 0.043, 0.024);
+        box(drawer, mah, 0, -0.052, -0.15, width - 0.016, 0.018, 0.296);
+        for (const side of [-1, 1])
+          box(drawer, oak, side * (width / 2 - 0.019), 0, -0.15, 0.018, 0.113, 0.296);
+        bake(drawer);
+        slidingPart(drawer, stash);
         for (let d of [-1, 1]) {
           let X = sign * (w / 2 - 0.104);
           cyl(g, wood, X, 0.306, d * 0.259, 0.051, 0.028, 0.593, 12);
@@ -718,8 +805,10 @@ export async function makeWorld(progress) {
       );
       for (let i = 0; i < 4; i++) bottle(g, -0.79 + i * 0.104, 0.94, -0.17, 0.66 + rand() * 0.47);
       for (let s of [-1, 1]) {
-        box(g, wood, s * 0.42, 0.425, 0.316, 0.8, 0.732, 0.053, 0, 0.007);
-        orb(g, gold, s * 0.102, 0.631, 0.35, 0.032);
+        const leaf = group(g, s * 0.82, 0.425, 0.316);
+        box(leaf, wood, -s * 0.4, 0, 0, 0.8, 0.732, 0.053, 0, 0.007);
+        orb(leaf, gold, -s * 0.718, 0.206, 0.034, 0.032);
+        slidingPart(leaf, stash, s * 0.55);
       }
     }
     if (!y) {
@@ -753,9 +842,25 @@ export async function makeWorld(progress) {
       box(g, gold, 0, k * 0.412, 0.015, 0.598, 0.013, 0.019);
     }
   }
+  const pilot = basic(0xf6a35e, 0.75);
   for (let it of items) {
     let { type, x, y, z, a, f, id } = it;
-    if (['door', 'up', 'down', 'exit'].includes(type)) continue;
+    if (['door', 'up', 'down', 'exit', 'wardrobe', 'search'].includes(type)) continue;
+    if (type === 'switch') {
+      const plate = group(fixed[f], x, y, z, a);
+      box(plate, mah, 0, 0, -0.006, 0.135, 0.205, 0.029, 0, 0.01);
+      box(plate, gold, 0, 0, 0.009, 0.121, 0.192, 0.016, 0, 0.007);
+      box(plate, black, 0, 0, 0.019, 0.072, 0.115, 0.018, 0, 0.009);
+      for (const sign of [-1, 1]) {
+        orb(plate, iron, 0, 0.079 * sign, 0.019, 0.006, 0.006, 0.004);
+        box(plate, black, 0, 0.079 * sign, 0.023, 0.008, 0.0015, 0.001).rotation.z = 0.56 * sign;
+      }
+      const rocker = box(plate, ivory, 0, 0, 0.032, 0.055, 0.09, 0.026, 0, 0.006);
+      rocker.userData.skip = true;
+      const dot = box(plate, pilot, 0, 0.064, 0.019, 0.025, 0.006, 0.003);
+      switches.push({ rocker, dot, zone: it.zone });
+      continue;
+    }
     let g = group(floors[f], x, y, z, a);
     toggles[id] = g;
     if (type === 'torch') {
@@ -897,7 +1002,11 @@ export async function makeWorld(progress) {
     sp.scale.setScalar(type === 'pendant' ? 1.68 : 1.11);
     attach(g, sp, 0, 0, 0);
     let pos = new V(x, y + f * H - (type === 'pendant' ? 0.115 : 0), z);
-    sources.push({ ...l, pos, sp });
+    const bulbs = [];
+    g.traverse((o) => {
+      if (o.isMesh && o.material.isMeshBasicMaterial) bulbs.push({ o, lit: o.material });
+    });
+    sources.push({ ...l, pos, sp, bulbs, flame: type === 'lamp' || type === 'candle' });
   }
   // Corridor wall lamps.
   for (let f = 0; f < 3; f++)
@@ -918,7 +1027,7 @@ export async function makeWorld(progress) {
         0.013,
       );
       cyl(g, gold, 0, 0.083, 0.21, 0.062, 0.036, 0.061);
-      orb(g, opal, 0, 0.142, 0.21, 0.046, 0.087, 0.046);
+      const o = orb(g, opal, 0, 0.142, 0.21, 0.046, 0.087, 0.046);
       const shade = standard({
         color: 0xcaa577,
         emissive: 0xff9446,
@@ -927,15 +1036,91 @@ export async function makeWorld(progress) {
         side: T.DoubleSide,
       });
       mesh(g, new T.CylinderGeometry(0.064, 0.12, 0.19, 22, 1, true), shade, 0, 0.192, 0.21);
-      sources.push({ f, x, z, p: 1.68, c: 0xff994b, pos: new V(x - 0.3 * sign, H * f + 2.2, z) });
+      sources.push({
+        f,
+        x,
+        z,
+        bulbs: [{ o, lit: opal }],
+        shade,
+        p: 1.68,
+        c: 0xff994b,
+        pos: new V(x - 0.3 * sign, H * f + 2.2, z),
+      });
     }
+  // The slats are real open geometry. A hidden player sees the room through
+  // them from within the cabinet; a pair of hinged doors animate on each use.
+  const closets = wardrobes.map((it, i) => {
+    const { f, cx, cz, a } = it,
+      frame = group(fixed[f], cx, 0, cz, a),
+      shell = i % 2 ? wood : mah,
+      trim = i % 2 ? oak : wood,
+      hinges = [];
+    const plank = (x, y, z, w, h, d, material = shell) =>
+      box(frame, material, x, y, z, w, h, d, 0, 0.008, 1.34);
+    plank(0, 1.15, -0.354, 1.15, 2.16, 0.061);
+    for (const [y, w, h, d] of [
+      [0.096, 1.18, 0.112, 0.78],
+      [0.174, 1.16, 0.046, 0.766],
+      [2.188, 1.17, 0.1, 0.78],
+      [2.257, 1.21, 0.055, 0.82],
+      [2.301, 1.26, 0.045, 0.85],
+    ])
+      plank(0, y, 0, w, h, d, y === 0.174 || y === 2.257 ? trim : shell);
+    plane(frame, smudge, 0, 0.019, 0.22, 2.1, 1.36, 0, true);
+    for (const side of [-1, 1]) {
+      plank(side * 0.547, 1.16, 0, 0.076, 2.04, 0.731);
+      plank(side * 0.55, 1.16, 0.371, 0.093, 2.02, 0.061, trim);
+      plank(side * 0.55, 1.16, 0.409, 0.035, 2, 0.018);
+      const hinge = group(
+        floors[f],
+        cx + side * 0.504 * Math.cos(a) + 0.35 * it.nx,
+        0,
+        cz - side * 0.504 * Math.sin(a) + 0.35 * it.nz,
+        a,
+      );
+      const leaf = group(hinge, -side * 0.245, 0, 0);
+      hinges.push({ side, hinge });
+      const board = (x, y, z, w, h, d, m = trim) => box(leaf, m, x, y, z, w, h, d, 0, 0.006, 1.12);
+      for (const k of [-1, 1]) {
+        board(k * 0.216, 1.165, 0, 0.055, 1.93, 0.072);
+        board(k * 0.181, 0.765, 0.014, 0.014, 0.96, 0.066, shell);
+        board(k * 0.179, 1.626, 0, 0.019, 0.56, 0.068, shell);
+      }
+      for (const y of [0.251, 1.302, 1.955, 2.083]) board(0, y, 0, 0.41, 0.099, 0.073);
+      board(0, 0.779, 0, 0.357, 0.969, 0.042, shell);
+      board(0, 0.779, 0.017, 0.301, 0.887, 0.038);
+      board(0, 2.018, 0, 0.39, 0.05, 0.058, shell);
+      for (let j = 0; j < 10; j++)
+        board(0, 1.374 + j * 0.056, -0.003, 0.362, 0.028, 0.045).rotation.x = 0.19;
+      for (const y of [0.435, 1.767]) board(side * 0.228, y, 0.043, 0.034, 0.117, 0.023, gold);
+      const h = -side * 0.165;
+      board(h, 1.144, 0.049, 0.056, 0.193, 0.02, gold);
+      curve(
+        leaf,
+        gold,
+        [
+          [h, 1.2, 0.048],
+          [h, 1.189, 0.09],
+          [h, 1.09, 0.09],
+          [h, 1.08, 0.048],
+        ],
+        0.011,
+      );
+      for (const y of [1.063, 1.224]) orb(leaf, iron, h, y, 0.061, 0.006);
+      bake(hinge);
+    }
+    return { it, hinges, occupied: false, travel: 0 };
+  });
   for (let g of fixed) bake(g);
   const pool = Array.from({ length: 7 }, () => {
     let l = new T.PointLight(0, 0, 6.2, 2);
     scene.add(l);
     return l;
   });
-  scene.add(new T.HemisphereLight(0x91b3c5, 0x79543e, 0.39));
+  const sky = new T.HemisphereLight(0x91b3c5, 0x79543e, 0.39);
+  scene.add(sky);
+  const glass = standard({ color: 0x9c9789, roughness: 0.36 });
+  for (const l of sources) l.zone = zoneOf(l);
   const spot = new T.SpotLight(0xffedd1, 0, 13, 0.47, 0.74, 1.84);
   spot.castShadow = true;
   spot.shadow.mapSize.set(1024, 1024);
@@ -975,32 +1160,23 @@ export async function makeWorld(progress) {
   );
   scene.add(dustObj);
   // Procedural articulated characters, garment silhouette shaped by irregular cross-sections.
-  function figure(horror) {
+  function makeStalker() {
     let root = group(scene, 0, 0, 0),
       torso = group(root, 0, 0, 0),
       limbs = [],
-      skin = horror ? tint(mat.broken, 0xb0a08b) : tint(mat.leather, 0xb6876e),
-      dress = horror ? tint(mat.carpet, 0x211d1b) : tint(mat.cloth, 0x445552);
-    let sections = horror
-      ? [
-          [0.29, 0.42],
-          [0.47, 0.37],
-          [0.84, 0.285],
-          [1.05, 0.213],
-          [1.26, 0.198],
-          [1.41, 0.28],
-          [1.53, 0.318],
-          [1.6, 0.177],
-          [1.65, 0.09],
-        ]
-      : [
-          [0.78, 0.192],
-          [1, 0.18],
-          [1.22, 0.168],
-          [1.48, 0.257],
-          [1.55, 0.18],
-          [1.594, 0.109],
-        ];
+      skin = tint(mat.broken, 0xb0a08b),
+      dress = tint(mat.carpet, 0x211d1b);
+    const sections = [
+      [0.29, 0.42],
+      [0.47, 0.37],
+      [0.84, 0.285],
+      [1.05, 0.213],
+      [1.26, 0.198],
+      [1.41, 0.28],
+      [1.53, 0.318],
+      [1.6, 0.177],
+      [1.65, 0.09],
+    ];
     let v = [],
       uv = [],
       idx = [];
@@ -1011,7 +1187,7 @@ export async function makeWorld(progress) {
           r = w + fold;
         v.push(
           Math.sin(a) * r,
-          y + (k === 0 && horror ? rand() * 0.18 : 0),
+          y + (k === 0 ? rand() * 0.18 : 0),
           Math.cos(a) * r * 0.586 + Math.max(0, y - 1.33) * 0.38,
         );
         uv.push(i / 42, k / sections.length);
@@ -1026,31 +1202,56 @@ export async function makeWorld(progress) {
     geo.computeVertexNormals();
     dress.side = T.DoubleSide;
     mesh(torso, geo, dress, 0, 0, 0);
-    let face = group(torso, 0, 1.707, horror ? 0.253 : 0.147);
-    orb(face, skin, 0, 0, 0, 0.119, 0.159, 0.126);
-    orb(face, skin, 0, -0.082, 0.05, 0.089, 0.103, 0.094);
-    orb(face, skin, 0, -0.036, 0.143, 0.018, 0.044, 0.023);
+    const face = group(torso, 0, 1.707, 0.253);
+    const mask = skin.clone();
+    mask.vertexColors = true;
+    mask.color.set(0xe9ded1);
+    mask.normalScale.set(0.32, 0.32);
+    const skull = attach(face, models.listener, 0, 0, 0);
+    skull.traverse((o) => {
+      if (o.isMesh) {
+        o.material = mask;
+        o.castShadow = o.receiveShadow = true;
+      }
+    });
+    const iris = standard({ color: 0x080707, roughness: 0.4 }),
+      glint = basic(0xddd8c3, 0.73);
+    orb(face, black, 0, -0.133, 0.097, 0.041, 0.046, 0.018);
+    const hair = group(torso, 0, 1.707, 0.253);
     for (let side of [-1, 1]) {
-      orb(face, black, 0.05 * side, -0.01, 0.106, 0.036, 0.024, 0.024).rotation.z = 0.19 * side;
-      if (horror) {
-        orb(face, black, 0, -0.118, 0.131, 0.041, 0.072, 0.027);
-        for (let k = 0; k < 23; k++) {
-          let x = (0.062 + rand() * 0.075) * side;
-          curve(
-            face,
-            black,
-            [
-              [x * 0.24, 0.164, rand() * 0.09],
-              [x, 0.072, 0.098 + rand() * 0.048],
-              [x * 1.18, -0.188, 0.132],
-              [x * (1 + rand()), -0.35 - rand() * 0.446, 0.21 + rand() * 0.089],
-            ],
-            0.004 + rand() * 0.009,
-          );
-        }
-      } else {
-        orb(face, black, 0, 0.101, -0.016, 0.13, 0.094, 0.127);
-        orb(face, black, 0, -0.112, 0.142, 0.037, 0.007, 0.008);
+      orb(face, iris, 0.041 * side, 0.009, 0.099, 0.021, 0.018, 0.022);
+      orb(face, glint, 0.039 * side, 0.009, 0.121, 0.0032, 0.004, 0.002);
+      for (let k = 0; k < 32; k++) {
+        const x = (0.071 + rand() * 0.043) * side,
+          z = rand() * 0.115,
+          length = 0.25 + rand() * 0.51;
+        curve(
+          hair,
+          black,
+          [
+            [x * 0.24, 0.122, z * 0.47],
+            [x * 0.81, 0.096 + rand() * 0.039, z],
+            [x * 1.13, 0.019, z + 0.025],
+            [x * 1.22, -length * 0.38, z + rand() * 0.044],
+            [x * (1 + rand()), -length * 0.82, z + rand() * 0.12],
+            [x * (1.29 + rand()), -length, z + 0.058 + rand() * 0.125],
+          ],
+          0.0017 + rand() * 0.0053,
+        );
+      }
+      for (let k = 0; k < 13; k++) {
+        const x = side * rand() * 0.072;
+        curve(
+          face,
+          black,
+          [
+            [x * 0.4, 0.13, 0.024],
+            [x, 0.11, 0.089],
+            [x + 0.013, 0.056, 0.128],
+            [x + 0.036, 0.027 - rand() * 0.126, 0.154],
+          ],
+          0.001 + rand() * 0.0023,
+        );
       }
       let leg = group(root, side * 0.101, 0.887, 0);
       limbs.push(leg);
@@ -1059,56 +1260,64 @@ export async function makeWorld(progress) {
       orb(leg, black, 0, -0.819, 0.053, 0.071, 0.068, 0.132);
       let arm = group(torso, side * 0.246, 1.48, 0.081);
       limbs.push(arm);
-      let len = horror ? 1.49 : 1;
+      const len = 1.49;
       beam(arm, dress, [0, 0.013, 0], [side * 0.101, -0.318 * len, 0.051], 0.092, 0.049);
       orb(arm, dress, 0, 0, 0, 0.086, 0.093, 0.109);
       beam(
         arm,
-        horror ? skin : dress,
+        skin,
         [side * 0.101, -0.318 * len, 0.051],
         [side * 0.077, -0.617 * len, 0.169],
         0.052,
         0.027,
       );
       orb(arm, skin, side * 0.077, -0.657 * len, 0.193, 0.042, 0.073, 0.044);
-      if (horror)
-        for (let k = -2; k <= 2; k++)
-          curve(
-            arm,
-            skin,
-            [
-              [side * 0.077 + k * 0.012, -0.986, 0.21],
-              [side * 0.078 + k * 0.021, -1.104, 0.224],
-              [side * 0.064 + k * 0.022, -1.174 + Math.abs(k) * 0.011, 0.277],
-            ],
-            0.008,
-          );
+      for (let k = -2; k <= 2; k++)
+        curve(
+          arm,
+          skin,
+          [
+            [side * 0.077 + k * 0.012, -0.986, 0.21],
+            [side * 0.078 + k * 0.021, -1.104, 0.224],
+            [side * 0.064 + k * 0.022, -1.174 + Math.abs(k) * 0.011, 0.277],
+          ],
+          0.008,
+        );
     }
-    if (horror) {
-      root.scale.setScalar(1.182);
-      orb(face, black, 0, 0.087, -0.024, 0.148, 0.116, 0.158);
-      face.rotation.z = 0.29;
-    } else {
-      box(torso, mah, 0, 1.21, -0.157, 0.336, 0.426, 0.201, 0, 0.047);
-      box(torso, oak, 0, 1.324, -0.26, 0.318, 0.119, 0.034, 0, 0.017);
-    }
+    root.scale.setScalar(1.182);
+    orb(face, black, 0, 0.081, -0.03, 0.116, 0.092, 0.149);
+    bake(hair);
+    bake(face);
+    face.rotation.z = 0.17;
     return {
       root,
-      pose(t, speed) {
-        const a = Math.sin(t * (horror ? 5 : 8)) * speed;
+      pose(t, speed, reach = 0, stunned = false) {
+        torso.rotation.x = stunned ? 0.23 + 0.033 * Math.cos(t * 4) : 0;
+        const a = Math.sin(t * 5) * speed;
         torso.rotation.z = 0.021 * Math.sin(t * 2.5);
         torso.position.y = Math.abs(a) * 0.037 + 0.008 * Math.sin(t * 3);
-        face.rotation.y = Math.sin(t * 1.65) * 0.29;
+        face.rotation.y = Math.sin(t * 1.65) * 0.19 * (1 - reach);
+        face.rotation.x = stunned ? 0.61 : 0.06 + reach * 0.71;
+        face.position.y = 1.707 - reach * 0.066;
+        hair.position.y = face.position.y;
         limbs.forEach(
           (o, i) =>
             (o.rotation.x =
-              a * (i < 2 ? 1 : -1) * (i % 2 ? 0.29 : -0.45) - (i % 2 && horror ? 0.15 : 0)),
+              a * (i < 2 ? 1 : -1) * (i % 2 ? 0.29 : -0.45) - (i % 2 ? 0.15 + reach * 0.58 : 0)),
         );
       },
     };
   }
-  const stalker = figure(true),
-    guests = new Map();
+  const stalker = makeStalker(),
+    updateTeam = teamRenderer(
+      scene,
+      models.avatar,
+      models.torch,
+      mat.cloth,
+      mat.canvas,
+      smudge,
+      remoteLamps,
+    );
   const decoy = toggles.wind0.clone();
   scene.add(decoy);
   decoy.children.at(-1).visible = false;
@@ -1123,6 +1332,7 @@ export async function makeWorld(progress) {
   scene.add(endLight);
   endLight.position.set(0, 1.44, 5.95);
 
+  const updateShadows = roomShadows(scene);
   return {
     scene,
     cam,
@@ -1130,6 +1340,27 @@ export async function makeWorld(progress) {
     spot,
     update(t, dt, p, state, players, menu, quality) {
       let eye = cam.position;
+      updateShadows(state, menu);
+      const local = zoneOf(p),
+        lit = state.lit[local] && !p.hidden;
+      // Keep just enough cool fill to read silhouettes; a flashlight is a
+      // local cone, not an exposure boost for the entire frame.
+      sky.intensity = menu ? 0.39 : 0.14;
+      scene.environmentIntensity = menu ? 0.115 : 0.045;
+      scene.fog.color.setHex(menu ? 0x0e1e21 : 0x060e11);
+      dustObj.material.opacity = menu ? 0.28 : lit ? 0.15 : p.light ? 0.075 : 0.009;
+      for (const { rocker, dot, zone } of switches) {
+        const on = menu || state.lit[zone];
+        rocker.rotation.x = T.MathUtils.damp(rocker.rotation.x, on ? -0.32 : 0.32, 32, dt);
+        dot.visible = !on;
+      }
+      for (const { o, i, swing, z } of drawers) {
+        const start = state.searched[i];
+        const t = start == null ? 0 : state.time - start;
+        const travel = T.MathUtils.smoothstep(t, 0, 0.39) - 0.61 * T.MathUtils.smoothstep(t, 0.71, 1.07);
+        if (swing) o.rotation.y = swing * travel * 0.85;
+        else o.position.z = z + travel * 0.24;
+      }
       for (let f = 0; f < 3; f++) floors[f].visible = menu ? f === 0 : Math.abs(f - p.f) <= 1;
       dustObj.position.set(
         Math.sin(t * 0.15) * 0.14,
@@ -1169,8 +1400,11 @@ export async function makeWorld(progress) {
         o.rotation.y = t * 2.4;
         o.scale.setScalar(0.89 + Math.sin(4 * t) * 0.24);
         const it = o.userData.item;
+        const clear = state.lit[zoneOf(it)] || p.light;
+        o.material.color.setHex(0xffdfab).multiplyScalar(clear ? 1.65 : 0.28);
         o.visible =
           !menu &&
+          (clear || Math.hypot(p.x - it.x, p.z - it.z) < 2.3) &&
           !(
             (it.type === 'mark' && state.marks[it.i]) ||
             (it.type === 'box' && state.power) ||
@@ -1183,8 +1417,23 @@ export async function makeWorld(progress) {
       if (wreck.visible) wreck.position.y = Math.max(0, wreck.position.y - dt * 4);
       else wreck.position.y = 1.28;
       for (let l of sources) {
+        const on = menu || state.lit[l.zone];
+        if (l.on !== on) {
+          l.on = on;
+          if (l.sp) l.sp.visible = on;
+          if (l.shade) l.shade.emissiveIntensity = on ? 0.27 : 0;
+          for (const { o, lit } of l.bulbs) {
+            if (l.flame) o.visible = on;
+            else o.material = on ? lit : glass;
+          }
+        }
+        if (!on) {
+          l.score = Infinity;
+          continue;
+        }
         let v = l.pos;
         l.score =
+          (!menu && local !== l.zone ? 5 : 0) +
           (eye.distanceToSquared(v) / l.p) * (menu && l.z < -5 ? 0.075 : 1) +
           (menu && Math.abs(l.x) > 1.35 ? 8 : 0) +
           (Math.abs(eye.y - v.y) > 2.52 ? 9 : 0);
@@ -1193,6 +1442,10 @@ export async function makeWorld(progress) {
       pool.forEach((light, i) => {
         let l = sources[i],
           m = 0.985 + 0.016 * Math.sin(t * 8 + l.x);
+        if (!l.on) {
+          light.intensity = 0;
+          return;
+        }
         if ((l.z < 0 || state.power) && Math.sin(t * 2.57 + l.z) > 0.946) m *= 0.6 + rand() * 0.43;
         light.position.copy(l.pos);
         light.color.set(l.c);
@@ -1200,13 +1453,24 @@ export async function makeWorld(progress) {
           l.p *
           m *
           (menu && l.z > 0 ? 0.55 : menu && l.z < -5 ? 1.58 : 1) *
-          (l.f !== p.f && !menu ? 0.5 : 1);
+          (menu ? 1 : l.f !== p.f ? 0.5 : 0.78);
       });
-      held.visible = !menu && p.torch;
+      for (const closet of closets) {
+        const occupied = Object.values(players).some((g) => g.hidden === closet.it.id);
+        if (occupied !== closet.occupied) {
+          closet.occupied = occupied;
+          closet.travel = 1;
+        }
+        closet.travel = Math.max(0, closet.travel - dt * 1.6);
+        for (const { hinge, side } of closet.hinges)
+          hinge.rotation.y = closet.it.a + side * 1.18 * Math.sin(closet.travel * pi);
+      }
+      held.visible = !menu && p.torch && !p.hidden && p.dragAt == null;
       spot.intensity = p.light ? 21 * (p.charge < 10 && rand() > 0.86 ? 0.32 : 1) : 0;
       spot.castShadow = quality > 0;
       spot.shadow.autoUpdate = !!p.light;
-      glow.intensity = menu ? 0 : p.light ? 0.41 : 0.104;
+      glow.color.setHex(lit || p.light || p.dragAt != null ? 0xfde6b7 : 0x98c5df);
+      glow.intensity = menu ? 0 : p.dragAt != null ? 0.4 : p.light ? 0.16 : lit ? 0.032 : 0.012;
       let m = state.monster;
       stalker.root.visible = !!m || menu;
       if (menu) {
@@ -1220,47 +1484,11 @@ export async function makeWorld(progress) {
           stalker.root.position.distanceTo(goal) > 1 ? 1 : 1 - Math.exp(-dt * 20),
         );
         stalker.root.rotation.y = m.yaw;
-        stalker.pose(t * (m.mode === 'pursue' ? 1.7 : 1), m.mode === 'search' ? 0.16 : 1);
+        const reach = m.mode === 'extract' ? 1 : clamp(1 - (state.time - (m.strike ?? -1)) * 2.5, 0, 1);
+        if (m.mode === 'stunned') stalker.pose(t, 0, 0, true);
+        else stalker.pose(t * (m.mode === 'pursue' ? 1.7 : 1), m.mode === 'search' ? 0.16 : 1, reach);
       }
-      for (let [id, o] of guests) {
-        o.root.visible = false;
-        if (!players[id]) {
-          scene.remove(o.root);
-          guests.delete(id);
-        }
-      }
-      let nextLamp = 0;
-      for (const lamp of remoteLamps) lamp.intensity = 0;
-      for (let guest of Object.values(players))
-        if (guest.id !== p.id && !guest.dead && !menu) {
-          let o = guests.get(guest.id);
-          if (!o) {
-            o = figure(false);
-            guests.set(guest.id, o);
-            o.root.position.set(guest.x, altitude(guest), guest.z);
-          }
-          o.root.visible = cam.position.distanceTo(o.root.position.clone().add(new V(0, 1.5, 0))) > 0.42;
-          o.root.position.lerp(
-            new V(guest.x, altitude(guest) + guest.foot, guest.z),
-            1 - Math.exp(-20 * dt),
-          );
-          o.root.scale.y = guest.crouch ? 0.61 : 1;
-          o.root.rotation.y = guest.yaw + pi;
-          o.pose(t, Math.min(guest.speed / 2, 1));
-          if (guest.light) {
-            const lamp = remoteLamps[nextLamp++];
-            lamp.position
-              .copy(o.root.position)
-              .add(
-                new V(
-                  -Math.sin(guest.yaw) * 0.67,
-                  guest.crouch ? 0.78 : 1.17,
-                  -Math.cos(guest.yaw) * 0.67,
-                ),
-              );
-            lamp.intensity = 2.2;
-          }
-        }
+      updateTeam(cam, p, players, state, t, dt);
     },
   };
 }

@@ -36,7 +36,7 @@
       <div class="controls">
         <button id="sound" aria-label="环境音" title="环境音" data-icon="volume"></button
         ><button id="screen" aria-label="全屏" title="全屏" data-icon="screen"></button
-        ><span>V 1.0.0</span>
+        ><span>V 1.2.0</span>
       </div>
     </footer>
     <div id="load">
@@ -50,10 +50,13 @@
         <small id="task"></small>
       </div>
       <div id="network"></div>
+      <aside id="party" aria-label="小队生命"></aside>
       <div id="cross"></div>
       <div id="aim"></div>
       <div id="toast"></div>
       <div id="bag"></div>
+      <div id="san" aria-label="理智值"><span>SAN</span><b>100</b><small></small><i></i></div>
+      <div id="stunned" hidden></div>
       <div id="noise">
         <i data-icon="ear"></i>
         <div></div>
@@ -62,6 +65,7 @@
       <div id="pointer" hidden>点击锁定鼠标　·　或按住左键环视</div>
     </section>
     <div id="fade"></div>
+    <div id="recover" role="status" hidden>显卡连接中断，正在恢复画面…</div>
     <section id="overlay" hidden><article id="dialog"></article></section>
     <script type="module" src="src/game.js"></script>
   </body>

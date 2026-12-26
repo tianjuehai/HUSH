@@ -10,6 +10,9 @@ const paths = {
   ear: 'M5 10a7.3 7.3 0 0 1 14.6 0c0 6-5 5-5 9a4 4 0 0 1-8 0M9 11a3 3 0 1 1 6 0c0 2-3 2-3 4',
   battery: 'M2 6h18v12H2zM22 10v4M6 10v4m4-4v4m4-4v4',
   cell: 'M8 4h8v18H8zM11 2h2M8 9h8M11 13h2m-1-1v2m-1 5h2',
+  calm: 'M5 19a5 5 0 0 1 0-7l7-7a5 5 0 0 1 7 7l-7 7a5 5 0 0 1-7 0ZM8 9l7 7M14 7l1-1',
+  heal: 'M5 6h14a2 2 0 0 1 2 2v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2ZM9 6V3h6v3m-3 4v7m-3.5-3.5h7',
+  stun: 'M13 2 7 13h5l-1 9 6-11h-5zM5 6a9 9 0 0 0-1 11M19 18a9 9 0 0 0 1-11',
   torch: 'M2 19l9-9 1-4 4-4 6 6-4 4-4 1-9 9zM12 6l6 6M10 11l3 3M5 17l2 2',
   fuse: 'M7 4h10v4H7zM7 16h10v4H7zM9 8v8m6-8v8M12 4V2m0 20v-2',
   wind: 'M4 12h16v9H4zM4 15h16M12 7v5M12 7Q1 8 6 3q4-3 6 4 2-7 6-4 5 5-6 4',
@@ -46,16 +49,18 @@ export function guide(close) {
     'CONTROLS',
     [
       ['移动 / 环视', 'W A S D  /  鼠标'],
-      ['奔跑 / 蹲行', 'Shift  /  Ctrl 或 C'],
+      ['奔跑 / 蹲行', 'Shift  /  C 或 Ctrl'],
       ['跳跃 / 交互', 'Space  /  E'],
       ['手电筒 / 换电池', 'F  /  R'],
       ['放下发条响器', 'Q'],
+      ['镇静剂 +40 SAN / 急救药 +1 生命', '4  /  5'],
+      ['震荡器 · 3 米内眩晕 5 秒', '6'],
       ['查阅遗书与线索', 'Tab 或 J'],
       ['暂停 / 返回', 'Esc'],
     ]
       .map(([t, k]) => `<div class="binding">${t}<b>${k}</b></div>`)
       .join('') +
-      '<p>左下角横条表示脚步声。跑动、落地和开门都可能引来它。关闭手电，蹲下穿过破洞，或用响器引开它。</p>',
+      '<p>按 E 操作门旁开关、搜索抽屉和木柜。黑暗中每秒消耗 1 SAN，手电使理智稳定，开房灯每秒恢复 1 点。理智耗尽后，在黑暗中每 10 秒失去一格生命。</p><p>左下耳朵显示脚步声。按 C 蹲行，避免 Ctrl + W 关闭网页。普通攻击三次致死。按 E 进出百叶衣柜；被目击入柜会被拖出杀死。</p>',
     [['返回', close]],
   );
 }
@@ -101,20 +106,34 @@ export function journal(s) {
 }
 let prevBag = '';
 export function inventory(p, s) {
-  const stamp = [p.torch, p.cells, p.light, s.fuse, s.key, p.winds, s.marks.join('')].join('/');
+  const stamp = [
+    p.torch,
+    p.cells,
+    p.light,
+    s.fuse,
+    s.key,
+    p.winds,
+    p.calm,
+    p.heal,
+    p.stun,
+    s.marks.join(''),
+  ].join('/');
   if (stamp === prevBag) return;
   prevBag = stamp;
   $('#bag').innerHTML = [
     ['torch', 'F', +p.torch, p.light],
     ['cell', 'R', p.cells],
     ['wind', 'Q', p.winds],
+    ['calm', '4', p.calm],
+    ['heal', '5', p.heal],
+    ['stun', '6', p.stun],
     ['fuse', '', +s.fuse],
     ['key', '', +s.key],
     ['note', 'J', 1],
   ]
     .map(
       ([k, shortcut, n, on]) =>
-        `<div class="${n ? (on ? 'active' : '') : 'empty'}"><span>${shortcut}</span>${icon(k)}<small>${['cell', 'wind'].includes(k) ? '×' + n : k === 'note' ? s.marks.filter(Boolean).length + '/3' : ''}</small></div>`,
+        `<div data-item="${k}" class="${n ? (on ? 'active' : '') : 'empty'}"><span>${shortcut}</span>${icon(k)}<small>${['cell', 'wind', 'calm', 'heal', 'stun'].includes(k) ? '×' + n : k === 'note' ? s.marks.filter(Boolean).length + '/3' : ''}</small></div>`,
     )
     .join('');
 }

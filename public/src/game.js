@@ -1,14 +1,29 @@
 import * as T from 'three';
 import { makeWorld } from './world.js';
 import { createRenderer } from './render.js';
-import { House, clamp, dist, goal, newPlayer } from './house.js';
-import { altitude, room, items, doors, line, H, onStair } from './plan.js';
+import {
+  House,
+  clamp,
+  dist,
+  goal,
+  newPlayer,
+  MAX_HP,
+  MAX_SAN,
+  SAN_DAMAGE_SECONDS,
+  lighting,
+} from './house.js';
+import { altitude, room, items, doors, line, H, onStair, atDoors, wardrobes, inReach } from './plan.js';
 import { AudioScene } from './sound.js';
 import { $, all, show, text, icon, panel, guide, options, prefs, journal, inventory } from './ui.js';
 const canvas = $('#game'),
   audio = new AudioScene(),
   keys = new Set(),
   demo = new House().state;
+let reconnectTimer,
+  connectionTimeout,
+  resumeKey = '',
+  disconnectedAt = 0,
+  lostGraphics = false;
 let app,
   world,
   mode = 'title',
@@ -78,7 +93,7 @@ function flush() {
   if (id) sendInput();
 }
 function sendInput(jump = false) {
-  if (mode !== 'play' || ended || !id || player.dead) return;
+  if (mode !== 'play' || ended || !id || player.dead || player.hidden || player.dragAt != null) return;
   const k = (key) => Number(keys.has(key));
   send({
     op: 'input',
@@ -112,6 +127,10 @@ function clearPanel() {
 }
 function title() {
   document.activeElement?.blur();
+  clearTimeout(reconnectTimer);
+  clearTimeout(connectionTimeout);
+  resumeKey = '';
+  disconnectedAt = 0;
   mode = 'title';
   ended = false;
   id = '';
@@ -121,7 +140,7 @@ function title() {
   if (ws) {
     ws.onclose = null;
     ws.onmessage = null;
-    ws.close();
+    ws.close(1000);
     ws = null;
   }
   release();
@@ -259,7 +278,7 @@ function join(single, joinCode = '') {
   if (ws) {
     ws.onclose = null;
     ws.onmessage = null;
-    ws.close();
+    ws.close(1000);
   }
   soundStart();
   clearPanel();
@@ -270,10 +289,28 @@ function join(single, joinCode = '') {
   id = '';
   flush();
   lock();
+  connect(joinCode, name);
+}
+function connect(joinCode, name) {
+  const retry = !!resumeKey;
   ws = new WebSocket((location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/house');
-  ws.onopen = () => send({ op: 'join', solo: single, code: joinCode, name });
+  const socket = ws;
+  connectionTimeout = setTimeout(() => {
+    if (ws === socket) socket.close();
+  }, 5000);
+  ws.onopen = () => send({ op: 'join', solo, code: joinCode, name, id, resume: resumeKey });
   ws.onclose = () => {
-    if (ended) return;
+    clearTimeout(connectionTimeout);
+    if (ended || socket !== ws) return;
+    if (!solo && resumeKey) {
+      disconnectedAt ||= performance.now();
+      if (performance.now() - disconnectedAt < 13000) {
+        flush();
+        note('网络中断，正在恢复房间…', 14);
+        reconnectTimer = setTimeout(() => connect(code, name), 650);
+        return;
+      }
+    }
     title();
     view = 'fail';
     panel('连接已断开', 'OFFLINE', '<p>请确认运行游戏的主机与当前设备保持连接。</p>', [
@@ -281,6 +318,7 @@ function join(single, joinCode = '') {
     ]);
   };
   ws.onmessage = ({ data }) => {
+    if (socket !== ws) return;
     let m = JSON.parse(data);
     if (m.error) {
       title();
@@ -289,15 +327,35 @@ function join(single, joinCode = '') {
       return;
     }
     if (m.id) {
+      clearTimeout(connectionTimeout);
+      resumeKey = m.resume;
+      disconnectedAt = 0;
+      if (retry) note('已重新连接', 2);
       id = m.id;
       code = m.code;
       return;
     }
     if (!m.s || !m.players[id]) return;
+    if (!m.s.lit || !m.s.searched) {
+      title();
+      view = 'fail';
+      panel('服务版本不匹配', 'HUSH', '<p>请先重启《寂宅》游戏服务，再刷新页面进入新版房间。</p>', [
+        ['返回主菜单', title],
+      ]);
+      return;
+    }
     const start = mode === 'joining';
     s = m.s;
     players = m.players;
+    const prior = player.hidden;
     player = players[id];
+    if (prior !== player.hidden) {
+      flush();
+      yaw = player.yaw;
+      pitch = player.pitch;
+      focus = null;
+      if (player.hidden) flash();
+    }
     if (start) {
       mode = 'play';
       show('#hud');
@@ -308,7 +366,7 @@ function join(single, joinCode = '') {
       stance = 1.59;
       eye.set(player.x, stance, player.z);
       flash();
-      note('靠近物品按 E 互动　·　J 查阅遗书', 4);
+      note('E 搜索抽屉、操作门边开关　·　J 查阅遗书', 4);
     }
     for (let e of m.events) if (!e.to || e.to === id) event(e);
     if ((s.won || s.lost) && !ended) finish();
@@ -318,7 +376,7 @@ function join(single, joinCode = '') {
 function resumeSpectate() {
   clearPanel();
   show('#hud');
-  note('你被捉住了，正在旁观队友', 5);
+  note(player.cause === 'dark' ? '你没能熬过黑暗，正在旁观队友' : '你被捉住了，正在旁观队友', 5);
 }
 function finish() {
   ended = true;
@@ -336,12 +394,13 @@ function finish() {
 }
 function showResult() {
   openModal('end');
+  const darkness = player.cause === 'dark';
   let t = Math.floor(s.time),
     alive = Object.values(players).filter((p) => !p.dead).length;
   panel(
-    s.won ? '逃离寂宅' : '你被听见了',
-    s.won ? 'DAYBREAK' : 'SILENCE',
-    `<p style="text-align:center">${s.won ? '正门终于开了。钟声停在身后。' : '它记住了最后一次脚步声。'}<br>用时 ${Math.floor(t / 60)} 分 ${t % 60} 秒　·　生还 ${alive} 人</p>`,
+    s.won ? '逃离寂宅' : darkness ? '迷失在黑暗中' : '你被听见了',
+    s.won ? 'DAYBREAK' : darkness ? 'BLACKOUT' : 'SILENCE',
+    `<p style="text-align:center">${s.won ? '正门终于开了。钟声停在身后。' : darkness ? '理智耗尽了。下次试试门边的开关。' : '它记住了最后一次脚步声。'}<br>用时 ${Math.floor(t / 60)} 分 ${t % 60} 秒　·　生还 ${alive} 人</p>`,
     [
       [
         solo ? '重新开始' : '返回联机大厅',
@@ -392,6 +451,24 @@ function event(e) {
     case 'fall':
       shake = 1;
       break;
+    case 'stun':
+      if (v > 0.28) {
+        shake = 0.48;
+        flash('pulse');
+      }
+      break;
+    case 'hurt':
+      flash('wound');
+      shake = 0.86;
+      landing = 0.092;
+      break;
+    case 'drag':
+      if (e.pos?.id === id) {
+        shake = 1.5;
+        flash('wound');
+        note('它抓住了你', 1);
+      }
+      break;
     case 'death':
       flash('hit');
       resumeSpectate();
@@ -402,6 +479,13 @@ function event(e) {
   }
 }
 function interact(p) {
+  if (p.hidden || p.dragAt != null) {
+    focus = null;
+    $('#cross').classList.remove('lit');
+    const content = p.exposed ? '' : '<kbd>E</kbd>离开衣柜';
+    if ($('#aim').innerHTML !== content) $('#aim').innerHTML = content;
+    return;
+  }
   const cam = world.cam;
   cam.getWorldDirection(look);
   let best = 0.69,
@@ -412,11 +496,27 @@ function interact(p) {
     if (d > 2.25) continue;
     const door = it.type === 'door',
       ladder = ['up', 'down'].includes(it.type);
-    if (!door && !ladder && !line(p, it, s, false)) continue;
+    const wardrobe = it.type === 'wardrobe',
+      plate = it.type === 'switch',
+      search = it.type === 'search';
+    if ((plate || search) && !inReach(p, it, s)) continue;
+    if (wardrobe && (!atDoors(p, it) || p.foot > 0)) continue;
+    if (!door && !ladder && !line(p, it, s, wardrobe)) continue;
     let h = it.f * H + it.y;
-    ray.set(it.x, door ? eye.y : ladder && it.type === 'up' ? eye.y : h, it.z).sub(eye);
-    const dot = ray.normalize().dot(look);
-    let score = dot - 0.047 * d + (door ? 0 : 0.067);
+    ray.set(it.x, door || wardrobe ? eye.y : ladder && it.type === 'up' ? eye.y : h, it.z).sub(eye);
+    let dot = ray.normalize().dot(look);
+    if (search && ['desk', 'stand'].includes(it.furniture)) {
+      for (const side of [-1, 1]) {
+        const dx = side * (it.furniture === 'desk' ? 0.35 : 0.18);
+        ray.set(it.x + dx * it.nz, h, it.z - dx * it.nx).sub(eye);
+        dot = Math.max(dot, ray.normalize().dot(look));
+      }
+    }
+    // A note and a drawer can be only 18 cm apart. For small items, the
+    // direction of the crosshair must outweigh the distance to the handle.
+    if ((plate && dot < 0.959) || (search && dot < 0.94)) continue;
+    let score =
+      dot - (ladder || door || wardrobe ? 0.047 : 0.005) * d + (door ? 0 : plate ? 0.105 : 0.067);
     if (dot > (door ? 0.46 : ladder ? 0.35 : 0.58) && score > best) {
       best = score;
       found = it;
@@ -432,27 +532,78 @@ function interact(p) {
       (s.collapse && focus.i === 7 ? '通路坍塌' : s.open[focus.i] ? '关门' : '开门') +
       ' · ' +
       doors[focus.i].room;
-  let content = label ? '<kbd>E</kbd>' + label : '';
+  if (focus?.type === 'wardrobe' && Object.values(players).some((g) => g.hidden === focus.id))
+    label = '衣柜已被占用';
+  if (focus?.type === 'switch') label = (s.lit[focus.zone] ? '关灯' : '开灯') + ' · ' + room(focus);
+  const searched = focus?.type === 'search' && s.searched[focus.i] != null;
+  let content = searched ? '已搜过' : label ? '<kbd>E</kbd>' + label : '';
   if ($('#aim').innerHTML !== content) $('#aim').innerHTML = content;
 }
+let teamKey = '';
+function teamHud() {
+  const party = [player, ...Object.values(players).filter((g) => g.id !== id)];
+  const key = party.map((g) => [g.id, g.hp, g.hidden, g.exposed, g.offline].join(':')).join('|');
+  if (key === teamKey) return;
+  teamKey = key;
+  $('#party').replaceChildren(
+    ...party.map((g) => {
+      const row = document.createElement('div'),
+        name = document.createElement('b'),
+        status = document.createElement('small'),
+        bar = document.createElement('div');
+      row.className = g.dead ? 'dead' : g.hp === 1 ? 'critical' : '';
+      name.textContent = g.id === id ? '自己' : g.name;
+      status.textContent = g.dead
+        ? '遇难'
+        : g.exposed
+          ? '被发现'
+          : g.offline
+            ? '断线'
+            : g.hidden
+              ? '躲藏中'
+              : '';
+      bar.setAttribute('aria-label', `生命 ${g.hp} / ${MAX_HP}`);
+      for (let i = 0; i < MAX_HP; i++) {
+        const piece = document.createElement('i');
+        if (i < g.hp) piece.className = 'filled';
+        bar.append(piece);
+      }
+      row.append(name, status, bar);
+      return row;
+    }),
+  );
+}
 function hud(p) {
+  teamHud();
   text('#place em', p.f + 1 + 'F');
   text('#room', onStair(p) ? '木楼梯' : room(p));
   text('#task', player.dead ? '正在旁观　' + p.name : goal(s, p));
-  text(
-    '#network',
-    solo
-      ? ''
-      : '房间  ' +
-          code +
-          '   ·   ' +
-          Object.keys(players).length +
-          '/4\n' +
-          Object.values(players)
-            .map((o) => (o.dead ? '× ' : '') + o.name)
-            .join('　'),
-  );
+  text('#network', solo ? '' : `房间  ${code}   ·   ${Object.keys(players).length}/4`);
   inventory(p, s);
+  const light = lighting(p, s, players),
+    dark = light === 'dark';
+  const meter = $('#san');
+  meter.dataset.light = light;
+  meter.classList.toggle('critical', p.san <= 20);
+  meter.style.setProperty('--san', `${(p.san / MAX_SAN) * 100}%`);
+  text('#san b', String(p.san));
+  text(
+    '#san small',
+    dark
+      ? p.san
+        ? '黑暗 −1/s'
+        : `失血 ${Math.ceil(SAN_DAMAGE_SECONDS - p.darkTime)}s`
+      : light === 'lit'
+        ? p.san === MAX_SAN
+          ? '明亮'
+          : '明亮 +1/s'
+        : light === 'torch'
+          ? '手电稳定'
+          : '队友照明',
+  );
+  const stunned = s.monster?.mode === 'stunned';
+  show('#stunned', stunned);
+  if (stunned) text('#stunned', `眩晕　${Math.ceil(s.monster.stunUntil - s.time)} s`);
   show('#charge', p.torch);
   text('#charge span', Math.ceil(p.charge) + '%');
   $('#noise').style.setProperty('--meter', Math.floor(100 * p.meter) + '%');
@@ -489,6 +640,14 @@ $('#sound').onclick = () => {
 };
 document.addEventListener('pointerdown', () => soundStart(), { once: true });
 window.addEventListener('resize', resize);
+// Some desktop browsers reserve Ctrl+W before it ever reaches keydown.
+// Ask before discarding an active co-op run; C is the shortcut-safe crouch key.
+window.addEventListener('beforeunload', (e) => {
+  if (mode === 'play' && !solo && !ended) {
+    e.preventDefault();
+    e.returnValue = true;
+  }
+});
 canvas.onpointerdown = (e) => {
   if (mode === 'play' && !view) {
     drag = true;
@@ -511,7 +670,9 @@ window.addEventListener('mousemove', (e) => {
   let x = clamp(e.movementX * scale, -0.55, 0.55),
     y = clamp(e.movementY * scale, -0.55, 0.55);
   yaw -= x;
+  if (player.hidden) yaw = clamp(yaw, player.yaw - 0.79, player.yaw + 0.79);
   pitch = clamp(pitch - y, -1.435, 1.435);
+  if (player.hidden) pitch = clamp(pitch, -0.43, 0.43);
   dx += x;
   dy += y;
   sway = clamp(sway + x, -0.31, 0.31);
@@ -542,7 +703,7 @@ window.addEventListener('keydown', (e) => {
     }
     return;
   }
-  if (mode !== 'play' || ended) return;
+  if (mode !== 'play' || ended || lostGraphics) return;
   if (view === 'letter' && ['KeyJ', 'KeyE', 'Tab'].includes(k) && !e.repeat) {
     e.preventDefault();
     resume();
@@ -554,10 +715,17 @@ window.addEventListener('keydown', (e) => {
   keys.add(k);
   sendInput(k === 'Space');
   if (player.dead) return;
+  if (player.hidden || player.dragAt != null) {
+    if (k === 'KeyE' && player.hidden) act('use', { id: player.hidden });
+    return;
+  }
   if (k === 'KeyE' && focus) act('use', { id: focus.id });
   if (k === 'KeyF' || k === 'Digit1') act('flash');
   if (k === 'KeyR' || k === 'Digit2') act('battery');
   if (k === 'KeyQ' || k === 'Digit3') act('wind');
+  if (k === 'Digit4') act('calm');
+  if (k === 'Digit5') act('heal');
+  if (k === 'Digit6') act('stun');
   if (['KeyJ', 'Tab'].includes(k)) read();
 });
 window.addEventListener('keyup', (e) => {
@@ -572,9 +740,13 @@ function frame() {
     menu = mode !== 'play',
     cam = world.cam;
   last = t;
+  if (lostGraphics) {
+    requestAnimationFrame(frame);
+    return;
+  }
   if (!view || !solo || view === 'ending') clock += dt;
   let p = player.dead ? Object.values(players).find((o) => !o.dead) || player : player;
-  let danger = s.monster ? clamp(1 - dist(p, s.monster) / 8, 0, 1) : 0;
+  let danger = s.monster && s.monster.mode !== 'stunned' ? clamp(1 - dist(p, s.monster) / 8, 0, 1) : 0;
   if (menu) {
     cam.position.set(
       -0.33 + 0.033 * Math.sin(clock * 0.19),
@@ -590,7 +762,11 @@ function frame() {
     let amount = prefs.shake * 0.01,
       walk = amount * clamp(velocity / 2.2, 0, 2),
       jolt = (Math.random() - 0.5) * shake * 0.087 * amount;
-    target.set(p.x, altitude(p) + stance + p.foot, p.z);
+    const closet = wardrobes.find((it) => it.id === p.hidden);
+    if (closet) {
+      target.set(closet.cx + 0.184 * closet.nz, altitude(p) + 1.57, closet.cz - 0.184 * closet.nx);
+      eye.copy(target);
+    } else target.set(p.x, altitude(p) + stance + p.foot, p.z);
     eye.lerp(target, target.distanceTo(eye) > 1.6 ? 1 : 1 - Math.exp(-dt * 31));
     cam.position.copy(eye);
     cam.position.y +=
@@ -604,6 +780,23 @@ function frame() {
       0.011 * walk * Math.cos(bob) + 0.027 * sway * amount,
       'YXZ',
     );
+    if (p.dragAt != null && s.monster) {
+      const pull = T.MathUtils.smoothstep(s.time - p.dragAt, 0, 0.64);
+      const from = wardrobes.find((it) => it.id === p.dragFrom);
+      const through = T.MathUtils.smoothstep(s.time - p.dragAt, 0.08, 0.48);
+      // Focus on the face, not the torso: the stalker leans over the player.
+      const monster = s.monster;
+      cam.position.x = T.MathUtils.lerp(from.cx, p.x - 0.22 * from.nx, through);
+      cam.position.z = T.MathUtils.lerp(from.cz, p.z - 0.22 * from.nz, through);
+      cam.position.y -= pull * 0.23;
+      const ax = cam.position.x - monster.x,
+        az = cam.position.z - monster.z;
+      const pitchUp = Math.atan2(
+        2 + altitude(monster) - cam.position.y,
+        Math.max(0.22, Math.hypot(ax, az) - 0.33),
+      );
+      cam.rotation.set(pitchUp + jolt, Math.atan2(ax, az), 0.15 * pull, 'YXZ');
+    }
     cam.fov = damp(cam.fov, prefs.fov + (p.speed > 2.6 ? 6 : p.crouch ? -4 : 0), 6, dt);
     world.held.position.set(
       0.254 + Math.cos(bob) * 0.012 * walk - sway * 0.118,
@@ -627,7 +820,10 @@ function frame() {
     (menu ? 0.98 : 1.05) * prefs.exposure * 0.01,
     (dx * 0.062 * prefs.shake) / 100,
     (-dy * 0.062 * prefs.shake) / 100,
-    danger * (0.32 + 0.16 * Math.cos(clock * 7)),
+    Math.max(
+      danger * (0.32 + 0.16 * Math.cos(clock * 7)),
+      menu ? 0 : clamp(1 - p.san / 25, 0, 1) * (0.19 + 0.055 * Math.cos(clock * 3)),
+    ),
     menu,
   );
   dx = dy = 0;
@@ -635,9 +831,21 @@ function frame() {
 }
 async function boot() {
   app = createRenderer(canvas);
+  canvas.addEventListener('webglcontextlost', (e) => {
+    e.preventDefault();
+    lostGraphics = true;
+    flush();
+    show('#recover');
+  });
+  canvas.addEventListener('webglcontextrestored', () => {
+    lostGraphics = false;
+    resize();
+    show('#recover', false);
+    if (mode === 'play') note('画面已恢复');
+  });
   world = await makeWorld((n) => {
     $('.loading b').style.width = n * 94 + '%';
-  });
+  }, prefs.quality);
   resize();
   $('.loading b').style.width = '100%';
   text('#load p', '点亮走廊');

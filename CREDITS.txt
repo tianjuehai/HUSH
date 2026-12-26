@@ -1,5 +1,11 @@
 HUSH / 寂宅
 
+Character meshes — MakeHuman Community, CC0 (hm08 base mesh and male young morph targets).
+https://github.com/makehumancommunity/makehuman/tree/master/makehuman/data/3dobjs
+https://github.com/makehumancommunity/makehuman/tree/master/makehuman/data/targets/macrodetails
+Wayfarer: adapted head and hands, original clothing, accessories, skeleton and skinning.
+Listener: deformed face and vertex shading. The MakeHuman source meshes are not required at runtime.
+
 Open Access artwork — The Metropolitan Museum of Art, CC0
 https://www.metmuseum.org/about-the-met/policies-and-documents/open-access
 Photographs, maps, models, HDRI — Poly Haven, CC0 https://polyhaven.com/license

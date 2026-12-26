@@ -15,6 +15,7 @@ const types = {
   '.json': 'application/json',
   '.jpg': 'image/jpeg',
   '.png': 'image/png',
+  '.glb': 'model/gltf-binary',
   '.gltf': 'model/gltf+json',
   '.ttf': 'font/ttf',
   '.svg': 'image/svg+xml',
@@ -62,7 +63,27 @@ const rooms = new Map();
 function send(ws, x) {
   if (ws.readyState === 1) ws.send(JSON.stringify(x));
 }
+// Only abnormal disconnects reserve a place. A resume key is sent privately,
+// never included in the room snapshots. Passive clients answer native pings.
+function removePlayer(room, id) {
+  room.sessions.delete(id);
+  delete room.game.players[id];
+  if (!room.sessions.size) rooms.delete(room.code);
+}
+const heartbeat = setInterval(() => {
+  for (const ws of wss.clients) {
+    if (!ws.alive) ws.terminate();
+    else if (ws.readyState === 1) {
+      ws.alive = false;
+      ws.ping();
+    }
+  }
+}, 6000);
+heartbeat.unref();
 wss.on('connection', (ws) => {
+  ws.alive = true;
+  ws.on('pong', () => (ws.alive = true));
+
   let room,
     id = randomUUID().slice(0, 8);
   ws.id = id;
@@ -76,13 +97,33 @@ wss.on('connection', (ws) => {
         const solo = !!m.solo;
         let code = String(m.code || '').trim();
         let r = rooms.get(code);
+        if (m.resume) {
+          const session = r?.sessions.get(m.id);
+          if (!session || session.key !== m.resume) {
+            send(ws, { error: '联机座位已失效，请重新加入房间' });
+            return;
+          }
+          clearTimeout(session.expiry);
+          // The old TCP connection may not have noticed the outage yet.
+          if (session.socket) {
+            r.sockets.delete(session.socket);
+            session.socket.terminate();
+          }
+          room = r;
+          ws.id = id = m.id;
+          session.socket = ws;
+          room.sockets.add(ws);
+          room.game.players[id].offline = false;
+          send(ws, { id, solo: r.solo, code, resume: session.key });
+          return;
+        }
         if (!code) {
           do {
             code = String(randomInt(10000, 100000));
           } while (rooms.has(code));
-          r = { code, solo, game: new House(), sockets: new Set(), paused: false };
+          r = { code, solo, game: new House(), sockets: new Set(), sessions: new Map(), paused: false };
           rooms.set(code, r);
-        } else if (!r || r.solo || r.sockets.size >= 4 || r.game.state.won || r.game.state.lost) {
+        } else if (!r || r.solo || r.sessions.size >= 4 || r.game.state.won || r.game.state.lost) {
           send(ws, { error: '房间不存在、已满员或已结束' });
           return;
         }
@@ -93,14 +134,17 @@ wss.on('connection', (ws) => {
             .trim()
             .slice(0, 12) || '访客 ' + room.sockets.size;
         room.game.add(id, name);
-        send(ws, { id, solo, code });
+        const key = randomUUID();
+        room.sessions.set(id, { key, socket: ws });
+        send(ws, { id, solo: room.solo, code, resume: key });
         room.game.emit('join', solo ? '' : name + ' 进入了老宅');
         return;
       }
+      if (room.sessions.get(id)?.socket !== ws) return;
       let g = room.game,
         p = g.players[id];
       if (m.op === 'pause' && room.solo) room.paused = !!m.value;
-      if (m.op === 'input' && !p.dead) {
+      if (m.op === 'input' && !p.dead && !p.hidden && p.dragAt == null) {
         if (Number.isFinite(m.yaw) && Number.isFinite(m.pitch)) {
           p.yaw = m.yaw;
           p.pitch = clamp(m.pitch, -1.48, 1.48);
@@ -121,17 +165,25 @@ wss.on('connection', (ws) => {
       ) {
         ws.action = Date.now();
         g.action(id, m.verb, m.arg);
+        if (p.hidden) ws.input = {};
       }
     } catch {
       ws.close();
     }
   });
-  ws.on('close', () => {
-    if (room) {
-      room.sockets.delete(ws);
-      delete room.game.players[id];
-      if (!room.sockets.size) rooms.delete(room.code);
+  ws.on('close', (status) => {
+    if (!room || !room.sockets.delete(ws)) return;
+    const session = room.sessions.get(id);
+    if (room.solo || status === 1000 || status === 1001 || room.game.state.won || room.game.state.lost) {
+      removePlayer(room, id);
+      return;
     }
+    // Keep combat running during the grace period: disconnecting cannot
+    // cancel an execution or replenish health, batteries or inventory.
+    session.socket = null;
+    const p = room.game.players[id];
+    Object.assign(p, { offline: true, vx: 0, vz: 0, speed: 0 });
+    session.expiry = setTimeout(() => removePlayer(room, id), 15000);
   });
 });
 let frame = 0,

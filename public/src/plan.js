@@ -17,9 +17,18 @@ export const rooms = [
   ['旧卧室', '配电间', '书房', '楼梯间'],
   ['阁楼', '收藏室', '画室', '钟房'],
 ];
-export function room(p) {
-  return Math.abs(p.x) < 1.32 ? '长廊' : rooms[p.f][(p.z > 0 ? 2 : 0) + (p.x > 0 ? 1 : 0)];
+// Four rooms and one independently switched hall per storey.
+export function zoneOf(p) {
+  return p.f * 5 + (Math.abs(p.x) < 1.32 ? 4 : (p.z > 0 ? 2 : 0) + (p.x > 0 ? 1 : 0));
 }
+export function room(p) {
+  return rooms[p.f][zoneOf(p) % 5] ?? '长廊';
+}
+export const openings = [
+  [-2.14, 3.38],
+  [-3.03, 3.33],
+  [-3.43, 3.38],
+];
 export const walls = [],
   doors = [],
   solids = [[], [], []],
@@ -86,7 +95,7 @@ for (let f = 0; f < 3; f++) {
       doors.push({ i, f, x, z, sign, dir, room: room({ x: 2 * sign, z, f }) });
       item('door' + i, 'door', '门', f, x, z, 1.15, 0, { i });
     }
-    const cut = sign < 0 ? (f === 1 ? -3.03 : f === 0 ? -2.14 : -3.43) : f === 1 ? 3.33 : 3.38,
+    const cut = openings[f][sign > 0 ? 1 : 0],
       width = sign < 0 && f !== 1 ? 1.25 : 1.35;
     for (let [a, b] of [
       [1.37, Math.abs(cut) - width / 2],
@@ -159,7 +168,7 @@ prop(0, 'sofa', -5.4, 3.91, R, 0.92);
 prop(0, 'desk', -3.94, 0.62, 0);
 prop(0, 'arm', -1.945, 1.94, -0.78, 0.72);
 prop(0, 'shelf', -5.62, 1.1, R);
-prop(0, 'night', -5.38, 5.63, 0.15, 1.09);
+prop(0, 'night', -5.38, 5.63, pi - 0.15, 1.09);
 prop(0, 'plant', -5.37, 5.63, 0.9, 0.68, 0.68, false);
 prop(0, 'daybed', -3.56, 5.72, pi, 0.95);
 prop(0, 'bags', -1.73, 4.94, -R, 0.9);
@@ -211,7 +220,7 @@ prop(1, 'ladder', 1.93, -1.48, 0.7, 0.94);
 prop(1, 'shelf', 1.75, -5.23, R);
 prop(1, 'bags', 5.53, -4.92, -R);
 bulb(1, 3.89, -4.68, 4, 0xa1d9cf);
-art(1, 5.96, -2.85, -R, 6, 0.98);
+art(1, 5.96, -1.6, -R, 6, 0.98);
 item('box', 'box', '检查配电箱', 1, 3.78, -6.01, 1.43);
 // Library
 prop(1, 'shelf', -5.65, 4.94, R);
@@ -284,6 +293,91 @@ for (let [i, f, x, z, a, index, name] of [
     { i, title: name },
   );
 }
+// Switch plates sit clear of swinging leaves, pictures and wardrobes. Both
+// ends of a corridor share a circuit, independent of the safe's breaker.
+export const switches = [],
+  containers = [];
+function plate(f, x, z, a) {
+  item('plate' + switches.length, 'switch', '墙壁开关', f, x, z, 1.34, a, { zone: zoneOf({ x, z, f }) });
+  switches.push(items.at(-1));
+}
+const plateZ = [-4.36, 4.23, -2.34, 4.35, -4.35, 2.45, -2.34, 4.38, -4.27, 2.35, -2.34, 4.38];
+for (const d of doors) plate(d.f, d.sign * 1.406, plateZ[d.i], d.sign * R);
+for (let f = 0; f < 3; f++) for (let z of [-2.35, 2.34]) plate(f, 1.231, z, -R);
+
+// Local handle anchors. Keep a single stash per piece of furniture, even if
+// it has multiple drawers. The taller slatted hiding places stay separate.
+const handles = {
+  desk: ['书桌抽屉', 0.66, 0.38],
+  stand: ['抽屉', 0.66, 0.38],
+  night: ['床头柜', 0.51, 0.255],
+  cabinet: ['木柜', 0.69, 0.393],
+  bureau: ['斗柜', 0.78, 0.5],
+  sink: ['水槽下柜', 0.63, 0.35],
+};
+for (const prop of decor) {
+  if (!handles[prop.type]) continue;
+  const { f, x, z, a, s, y } = prop,
+    [name, height, depth] = handles[prop.type];
+  const i = containers.length;
+  const nx = Math.sin(a),
+    nz = Math.cos(a);
+  item(
+    'stash' + i,
+    'search',
+    '搜索' + name,
+    f,
+    x + nx * depth * s,
+    z + nz * depth * s,
+    y + height * s,
+    a,
+    { i, nx, nz, furniture: prop.type },
+  );
+  prop.stash = i;
+  containers.push(items.at(-1));
+}
+export function inReach(p, it, state) {
+  if (zoneOf(p) !== zoneOf(it) || !line(p, it, state)) return false;
+  const x = p.x - it.x,
+    z = p.z - it.z;
+  if (it.type === 'switch') return Math.hypot(x, z) < 1.68;
+  return x * it.nx + z * it.nz > 0.03 && Math.hypot(x, z) < 1.53;
+}
+// The interactive point is just outside the doors. Stand at the threshold in
+// simulation; only the camera moves inside, so the exit always stays walkable.
+export const wardrobes = [];
+for (const [f, cx, cz, a] of [
+  [0, -5.55, -1.4, R],
+  [0, 3.43, 5.79, pi],
+  [1, -1.85, 4.69, -R],
+  [1, 5.54, -3.44, -R],
+  [2, -1.85, -1.98, -R],
+  [2, -1.85, 4.86, -R],
+]) {
+  const nx = Math.sin(a),
+    nz = Math.cos(a),
+    side = Math.abs(nx) > 0.5;
+  block(f, cx, cz, side ? 0.8 : 1.18, side ? 1.18 : 0.8, 'wardrobe');
+  item('hide' + wardrobes.length, 'wardrobe', '躲进衣柜', f, cx + nx * 0.42, cz + nz * 0.42, 1.31, a, {
+    cx,
+    cz,
+    nx,
+    nz,
+    exitX: cx + nx * 0.91,
+    exitZ: cz + nz * 0.91,
+  });
+  wardrobes.push(items.at(-1));
+}
+export function atDoors(p, it) {
+  const x = p.x - it.x,
+    z = p.z - it.z;
+  return (
+    p.f === it.f &&
+    x * it.nx + z * it.nz > 0.06 &&
+    Math.hypot(x, z) < 1.48 &&
+    Math.abs(x * it.nz - z * it.nx) < 0.89
+  );
+}
 export const marks = items.filter((i) => i.type === 'mark');
 export function inside(b, x, z, r = 0.215) {
   return Math.abs(x - b.x) < b.w / 2 + r && Math.abs(z - b.z) < b.d / 2 + r;
@@ -337,7 +431,10 @@ export function line(a, b, state, vision = true) {
     if (
       solids[a.f].some(
         (s) =>
-          (s.kind === 'fixed' || s.kind === 'wall' || (vision && s.kind === 'crawl')) &&
+          (s.kind === 'wardrobe' ||
+            s.kind === 'fixed' ||
+            s.kind === 'wall' ||
+            (vision && s.kind === 'crawl')) &&
           inside(s, x, z, 0),
       ) ||
       doors.some(

@@ -117,10 +117,12 @@ export function createRenderer(canvas) {
     renderer.render(flat, cam);
   }
   function size(quality = 1) {
-    const ratio =
+    const requested =
         quality === 2
           ? Math.min(1.45, Math.max(1.2, devicePixelRatio))
           : Math.min(devicePixelRatio, 1) * (quality === 0 ? 0.72 : 1),
+      budget = [1100000, 2100000, 3700000][quality] || 2100000,
+      ratio = Math.min(requested, Math.sqrt(budget / Math.max(1, innerWidth * innerHeight))),
       w = Math.max(4, Math.floor(innerWidth * ratio)),
       h = Math.max(4, Math.floor(innerHeight * ratio));
     renderer.setSize(w, h, false);

@@ -99,6 +99,42 @@ export class AudioScene {
         if (kind === 'stalk') note(158, 54, 0.8, 0.058, 0.1, 'triangle');
         break;
       }
+      case 'hurt':
+        note(192, 42, 0.34, 0.52);
+        note(1620, 170, 0.45, 0.52, 0, 'noise');
+        note(528, 176, 0.56, 0.16, 0.09, 'noise', 0.14);
+        break;
+      case 'drag':
+        note(230, 38, 0.8, 0.65);
+        note(1490, 86, 0.92, 0.63, 0.01, 'noise');
+        note(304, 67, 0.93, 0.17, 0.03, 'triangle');
+        break;
+      case 'switch':
+        note(3030, 770, 0.044, 0.19, 0, 'noise');
+        note(750, 132, 0.075, 0.139, 0.037, 'triangle');
+        break;
+      case 'drawer':
+        note(880, 179, 0.48, 0.17, 0.016, 'noise', 0.075);
+        note(392, 205, 0.4, 0.047, 0.04, 'triangle', 0.069);
+        note(144, 85, 0.14, 0.23, 0.36);
+        note(366, 178, 0.34, 0.081, 0.72, 'noise');
+        note(174, 73, 0.14, 0.16, 1.04);
+        break;
+      case 'medicine':
+        note(1710, 1020, 0.13, 0.15, 0, 'noise');
+        note(890, 228, 0.16, 0.095, 0.17, 'noise');
+        note(410, 520, 0.39, 0.065, 0.26);
+        break;
+      case 'stun':
+        note(160, 34, 0.64, 0.56);
+        note(2420, 192, 0.73, 0.41, 0, 'noise');
+        note(1850, 1390, 1.82, 0.043, 0.16);
+        break;
+      case 'wardrobe':
+        note(440, 184, 0.34, 0.08, 0, 'triangle', 0.06);
+        note(790, 92, 0.39, 0.24, 0.02, 'noise');
+        note(136, 52, 0.26, 0.26, 0.39);
+        break;
       case 'door':
       case 'climb':
         note(166, 55, 0.4, 0.15);
@@ -175,6 +211,7 @@ export class AudioScene {
     if (menu) return;
     if (['旧卧室', '餐厅', '收藏室', '书房'].includes(area))
       every('knock', 11 + Math.random() * 15, 0.76, p.x < 0 ? 0.87 : -0.87);
+    if (p.san <= 20 && proximity <= 0.05) every('beat', 0.9 + p.san * 0.02, 0.52 - p.san * 0.013);
     if (proximity > 0.05) {
       every('beat', 1.16 - proximity * 0.66, proximity);
       every('stalk', 0.79 - proximity * 0.35, proximity * 0.91, pan);
