@@ -1,4 +1,5 @@
 import test from 'node:test';
+import { store, BATTERY_SECONDS } from '../public/src/gear.js';
 import assert from 'node:assert/strict';
 import { House, lighting, route } from '../public/src/house.js';
 import {
@@ -58,7 +59,8 @@ test('each of the 15 independent circuits has a real lamp and accessible plates,
 test('SAN is per player, ±1/s at uneven frame intervals, clamped to 100; a torch pauses the counter', () => {
   const { game, p, s } = start(),
     q = game.add('b', '墨');
-  Object.assign(p, { x: 0, z: 0, torch: true });
+  store(p, 'torch');
+  Object.assign(p, { x: 0, z: 0 });
   for (let i = 0; i < 100; i++) {
     game.tick(0.013);
     game.tick(0.017);
@@ -82,7 +84,8 @@ test('shared torch only helps nearby players, consumes the remaining charge exac
   const { game, p, s } = start(),
     q = game.add('b', '墨');
   s.lit.fill(false);
-  Object.assign(q, { torch: true, light: true, charge: 0.21 });
+  store(q, 'torch');
+  Object.assign(q, { light: true, charge: 50 / BATTERY_SECONDS });
   assert.equal(lighting(p, s, game.players), 'shared');
   game.tick(1.4);
   assert.equal(p.san, 100);
@@ -134,6 +137,8 @@ test('every stash reachable; one server-side roll per furniture piece, even for 
   const { game, p, s, use } = start(),
     q = game.add('b', '墨');
   assert.equal(containers.length, 20);
+  const found = [];
+  p.slots.fill(null);
   assert(!('loot' in s));
   for (const it of containers) {
     const pos = approach(it, s);
@@ -147,24 +152,29 @@ test('every stash reachable; one server-side roll per furniture piece, even for 
     use(it, q);
     use(it);
     assert.equal(s.searched[it.i], 0);
+    // Unload between searches; the entire house exceeds a starter inventory.
+    found.push(...p.slots.filter(Boolean));
+    p.slots.fill(null);
   }
-  const loot = (o) => [o.calm, o.heal, o.stun, o.cells - 1, o.winds];
-  assert.deepEqual(loot(p), [3, 2, 2, 2, 1]);
-  assert.deepEqual(loot(q), [0, 0, 0, 0, 0]);
+  assert.deepEqual(
+    ['calm', 'heal', 'stun', 'cell', 'wind'].map((k) => found.filter((v) => v === k).length),
+    [3, 2, 2, 2, 1],
+  );
+  assert.deepEqual(q.slots.filter(Boolean), ['cell']);
   assert.equal(game.events.filter((e) => e.kind === 'drawer').length, 20);
   assert.equal(game.events.filter((e) => e.text === '里面是空的').length, 10);
 });
 test('medicine never overfills or consumes at full; calming at zero clears pending damage', () => {
   const { game, p, s } = start();
   s.lit.fill(false);
-  p.calm = p.heal = 2;
+  for (const kind of ['calm', 'calm', 'heal', 'heal']) store(p, kind);
   const use = () => {
     game.action(p.id, 'calm');
     game.action(p.id, 'heal');
   };
   use();
-  assert.equal(p.calm, 2);
-  assert.equal(p.heal, 2);
+  assert.equal(p.slots.filter((k) => k === 'calm').length, 2);
+  assert.equal(p.slots.filter((k) => k === 'heal').length, 2);
   Object.assign(p, { san: 0, darkTime: 9.9, hp: 1 });
   use();
   assert.equal(p.san, 40);
@@ -183,22 +193,23 @@ test('medicine never overfills or consumes at full; calming at zero clears pendi
 });
 test('stun is instantaneous, inclusive at 3 m, never wasted on misses, blocks hearing, sight and attacks for all 5 seconds', () => {
   const { game, p, s } = start();
-  p.stun = 2;
+  store(p, 'stun');
+  store(p, 'stun');
   const fire = () => game.action(p.id, 'stun');
   fire();
-  assert.equal(p.stun, 2);
+  assert.equal(p.slots.filter((k) => k === 'stun').length, 2);
   s.power = true;
   Object.assign(p, { x: 0, z: 1 });
   const m = (s.monster = { x: 0, z: -2.01, f: 0, yaw: 0, mode: 'pursue' });
   fire();
-  assert.equal(p.stun, 2);
+  assert.equal(p.slots.filter((k) => k === 'stun').length, 2);
   Object.assign(m, { x: 1.95, z: 1 });
   fire();
-  assert.equal(p.stun, 2);
+  assert.equal(p.slots.filter((k) => k === 'stun').length, 2);
   Object.assign(m, { x: 0, z: -2 });
   fire();
   fire();
-  assert.equal(p.stun, 1);
+  assert.equal(p.slots.filter((k) => k === 'stun').length, 1);
   assert.equal(m.mode, 'stunned');
   p.z = -1.5;
   game.sound(p, 25);
@@ -214,7 +225,8 @@ test('stun is instantaneous, inclusive at 3 m, never wasted on misses, blocks he
 test('a stunned monster cannot witness wardrobe entry; no attacks while hidden after it recovers', () => {
   const { game, p, s, use } = start(),
     it = wardrobes[1];
-  Object.assign(p, { x: it.exitX, z: it.exitZ, stun: 1 });
+  store(p, 'stun');
+  Object.assign(p, { x: it.exitX, z: it.exitZ });
   s.power = true;
   s.monster = { x: p.x, z: p.z - 1, f: 0, yaw: 0, mode: 'pursue' };
   game.action(p.id, 'stun');

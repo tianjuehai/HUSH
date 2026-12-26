@@ -7,6 +7,8 @@ import { spawn } from 'node:child_process';
 import { randomUUID, randomInt } from 'node:crypto';
 import { WebSocketServer } from './vendor/ws/wrapper.mjs';
 import { House, move, clamp } from './public/src/house.js';
+// Do not reuse an old server with a different room and inventory protocol.
+const serviceId = 'HUSH-1.3.1';
 const base = fileURLToPath(new URL('./public/', import.meta.url));
 const types = {
   '.js': 'text/javascript',
@@ -24,7 +26,7 @@ const server = createServer(async (req, res) => {
   try {
     let path = decodeURIComponent(new URL(req.url, 'http://localhost').pathname);
     if (path === '/health') {
-      res.end('HUSH-1');
+      res.end(serviceId);
       return;
     }
     let name = resolve(base, '.' + (path === '/' ? '/index.html' : path));
@@ -63,12 +65,25 @@ const rooms = new Map();
 function send(ws, x) {
   if (ws.readyState === 1) ws.send(JSON.stringify(x));
 }
+function roster(room) {
+  if (room.started) return;
+  const members = Array.from(room.sessions, ([id, session]) => ({
+    id,
+    name: room.game.players[id].name,
+    offline: !session.socket,
+  }));
+  if (!room.sessions.get(room.captain)?.socket)
+    room.captain = members.find((member) => !member.offline)?.id;
+  const lobby = { captain: room.captain, members };
+  for (const ws of room.sockets) send(ws, { lobby });
+}
 // Only abnormal disconnects reserve a place. A resume key is sent privately,
 // never included in the room snapshots. Passive clients answer native pings.
 function removePlayer(room, id) {
   room.sessions.delete(id);
   delete room.game.players[id];
   if (!room.sessions.size) rooms.delete(room.code);
+  else roster(room);
 }
 const heartbeat = setInterval(() => {
   for (const ws of wss.clients) {
@@ -88,6 +103,7 @@ wss.on('connection', (ws) => {
     id = randomUUID().slice(0, 8);
   ws.id = id;
   ws.input = {};
+  ws.ack = 0;
   ws.on('error', () => ws.terminate());
   ws.on('message', (raw) => {
     try {
@@ -115,16 +131,30 @@ wss.on('connection', (ws) => {
           room.sockets.add(ws);
           room.game.players[id].offline = false;
           send(ws, { id, solo: r.solo, code, resume: session.key });
+          roster(r);
           return;
         }
         if (!code) {
           do {
             code = String(randomInt(10000, 100000));
           } while (rooms.has(code));
-          r = { code, solo, game: new House(), sockets: new Set(), sessions: new Map(), paused: false };
+          r = {
+            code,
+            solo,
+            captain: id,
+            started: solo,
+            game: new House(),
+            sockets: new Set(),
+            sessions: new Map(),
+            paused: false,
+          };
           rooms.set(code, r);
         } else if (!r || r.solo || r.sessions.size >= 4 || r.game.state.won || r.game.state.lost) {
           send(ws, { error: '房间不存在、已满员或已结束' });
+          return;
+        }
+        if (r.started && !r.solo) {
+          send(ws, { error: '本局已开始，请等待下一局' });
           return;
         }
         room = r;
@@ -137,12 +167,22 @@ wss.on('connection', (ws) => {
         const key = randomUUID();
         room.sessions.set(id, { key, socket: ws });
         send(ws, { id, solo: room.solo, code, resume: key });
-        room.game.emit('join', solo ? '' : name + ' 进入了老宅');
+        if (room.solo) room.game.start();
+        else roster(room);
         return;
       }
       if (room.sessions.get(id)?.socket !== ws) return;
       let g = room.game,
         p = g.players[id];
+      // Lobby members cannot move, interact, consume resources, or advance time.
+      if (!room.started) {
+        if (m.op === 'start' && room.captain === id && room.sessions.size === room.sockets.size) {
+          g.start();
+          room.started = true;
+        }
+        return;
+      }
+      if (m.op === 'select' && !room.paused) g.select(id, m.index);
       if (m.op === 'pause' && room.solo) room.paused = !!m.value;
       if (m.op === 'input' && !p.dead && !p.hidden && p.dragAt == null) {
         if (Number.isFinite(m.yaw) && Number.isFinite(m.pitch)) {
@@ -156,7 +196,10 @@ wss.on('connection', (ws) => {
           crouch: !!m.crouch,
           jump: !!(m.jump || ws.input.jump),
         };
-        ws.last = Date.now();
+        // Only acknowledge input that has actually been simulated. Position
+        // and elapsed time are always computed here, never supplied by clients.
+        ws.ack = Number.isSafeInteger(m.seq) && m.seq > 0 ? m.seq : 0;
+        ws.last = performance.now();
       }
       if (
         m.op === 'act' &&
@@ -183,6 +226,7 @@ wss.on('connection', (ws) => {
     session.socket = null;
     const p = room.game.players[id];
     Object.assign(p, { offline: true, vx: 0, vz: 0, speed: 0 });
+    roster(room);
     session.expiry = setTimeout(() => removePlayer(room, id), 15000);
   });
 });
@@ -194,13 +238,19 @@ setInterval(() => {
   last = now;
   frame++;
   for (const r of rooms.values()) {
+    if (!r.started) continue;
     const g = r.game;
     if (!r.paused && !g.state.won && !g.state.lost) {
       for (const ws of r.sockets) {
         let p = g.players[ws.id];
-        if (Date.now() - ws.last > 400) ws.input = {};
+        if (now - ws.last > 400) {
+          ws.input = {};
+          ws.ack = 0;
+        }
         if (move(p, ws.input, dt, g.state)) g.footfall(p, true);
         ws.input.jump = false;
+        p.ack = ws.ack;
+        p.heldMs = ws.ack ? Math.round(now - ws.last) : 0;
       }
       g.tick(dt);
     }
@@ -233,7 +283,7 @@ server.on('error', async (err) => {
   const url = 'http://127.0.0.1:' + port + '/';
   try {
     const response = await fetch(url + 'health', { signal: AbortSignal.timeout(900) });
-    if ((await response.text()) === 'HUSH-1') {
+    if ((await response.text()) === serviceId) {
       console.log('Already running  ' + url);
       openBrowser(url);
       setTimeout(() => process.exit(0), 150);

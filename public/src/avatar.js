@@ -7,10 +7,12 @@ import { clamp } from './house.js';
 function instance(source, flashlight, smudge) {
   const root = source.clone(),
     bones = {},
-    skinned = [];
+    skinned = [],
+    pack = [];
   root.traverse((o) => {
     if (o.isBone) bones[o.name] = o;
     if (o.isSkinnedMesh) skinned.push(o);
+    if (o.userData.equipment) pack.push(o);
   });
   const { bones: original, boneInverses } = skinned[0].skeleton;
   const rig = new T.Skeleton(
@@ -79,10 +81,8 @@ function instance(source, flashlight, smudge) {
         dst.x = T.MathUtils.lerp(closet.cx, g.x, pull);
         dst.z = T.MathUtils.lerp(closet.cz, g.z, pull);
       }
-      root.position.lerp(
-        dst,
-        fresh || g.dragAt != null || dst.distanceTo(root.position) > 1.6 ? 1 : 1 - Math.exp(-dt * 20),
-      );
+      // Remote poses are already interpolated on the snapshot timeline.
+      root.position.copy(dst);
       const delta = g.yaw + Math.PI - turn;
       turn += damp(0, Math.atan2(Math.sin(delta), Math.cos(delta)));
       root.rotation.y = turn;
@@ -90,6 +90,7 @@ function instance(source, flashlight, smudge) {
       walk = damp(walk, clamp(g.speed / 1.7, 0, 1));
       aim = damp(aim, +g.torch);
       torch.visible = g.torch;
+      for (const part of pack) part.visible = g.backpack;
       stride += dt * (4.4 + g.speed * 1.61);
       const run = clamp((g.speed - 2.3) / 2, 0, 1),
         jump = clamp(g.foot * 2, 0, 1),
@@ -166,8 +167,10 @@ function instance(source, flashlight, smudge) {
   };
 }
 export function teamRenderer(scene, source, torch, cloth, weave, smudge, lamps) {
+  const textured = new Set();
   source.traverse((o) => {
-    if (!o.isSkinnedMesh || o.material.name !== 'Canvas') return;
+    if (!o.isSkinnedMesh || o.material.name !== 'Canvas' || textured.has(o.material)) return;
+    textured.add(o.material);
     o.material.map = weave;
     o.material.color.multiplyScalar(1.5);
     o.material.normalMap = cloth.normalMap;

@@ -1,4 +1,5 @@
 import test from 'node:test';
+import { store } from '../public/src/gear.js';
 import assert from 'node:assert/strict';
 import { House, move, route, dist, RUN_SPEED, CHASE_SPEED } from '../public/src/house.js';
 import { wardrobes, blocked, spawn, atDoors } from '../public/src/plan.js';
@@ -9,7 +10,8 @@ function tick(h, count) {
 function setup(it, range = 1.9, front = true) {
   const g = new House(),
     p = g.add('p', '访客');
-  Object.assign(p, { x: it.exitX, z: it.exitZ, f: it.f, torch: true, light: true });
+  store(p, 'torch');
+  Object.assign(p, { x: it.exitX, z: it.exitZ, f: it.f, light: true });
   g.state.power = true;
   g.state.monster = {
     mode: 'patrol',

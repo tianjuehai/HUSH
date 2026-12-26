@@ -1,3 +1,4 @@
+import { gear, BATTERY_SECONDS } from './gear.js';
 import * as T from 'three';
 import { makeWorld } from './world.js';
 import { createRenderer } from './render.js';
@@ -12,12 +13,29 @@ import {
   SAN_DAMAGE_SECONDS,
   lighting,
 } from './house.js';
-import { altitude, room, items, doors, line, H, onStair, atDoors, wardrobes, inReach } from './plan.js';
+import {
+  altitude,
+  room,
+  items,
+  doors,
+  line,
+  H,
+  onStair,
+  atDoors,
+  wardrobes,
+  inReach,
+  canPack,
+  torchAvailable,
+  zoneOf,
+} from './plan.js';
 import { AudioScene } from './sound.js';
+import { LocalMotion, RemoteMotion } from './motion.js';
 import { $, all, show, text, icon, panel, guide, options, prefs, journal, inventory } from './ui.js';
 const canvas = $('#game'),
   audio = new AudioScene(),
   keys = new Set(),
+  localMotion = new LocalMotion(),
+  remoteMotion = new RemoteMotion(),
   demo = new House().state;
 let reconnectTimer,
   connectionTimeout,
@@ -39,6 +57,8 @@ let app,
   ended = false,
   muted = false,
   drag = false;
+let selected = 0,
+  discard = null;
 let yaw = 0,
   pitch = -0.116,
   sway = 0,
@@ -89,13 +109,15 @@ function send(data) {
 const act = (verb, arg) => send({ op: 'act', verb, arg });
 function flush() {
   keys.clear();
+  discard = null;
   drag = false;
   if (id) sendInput();
 }
 function sendInput(jump = false) {
   if (mode !== 'play' || ended || !id || player.dead || player.hidden || player.dragAt != null) return;
   const k = (key) => Number(keys.has(key));
-  send({
+  if (ws?.readyState !== WebSocket.OPEN) return;
+  const input = {
     op: 'input',
     fw: k('KeyW') - k('KeyS'),
     rt: k('KeyD') - k('KeyA'),
@@ -104,7 +126,9 @@ function sendInput(jump = false) {
     jump,
     yaw,
     pitch,
-  });
+  };
+  input.seq = localMotion.record(input, now());
+  send(input);
 }
 setInterval(sendInput, 1000 / 40);
 function release() {
@@ -132,11 +156,15 @@ function title() {
   resumeKey = '';
   disconnectedAt = 0;
   mode = 'title';
+  selected = 0;
+  discard = null;
   ended = false;
   id = '';
   players = {};
   s = demo;
   player = newPlayer('', '');
+  localMotion.clear();
+  bob = velocity = 0;
   if (ws) {
     ws.onclose = null;
     ws.onmessage = null;
@@ -169,6 +197,7 @@ function note(t, sec = 3.2) {
 function openModal(which) {
   view = which;
   flush();
+  if (solo) localMotion.clear();
   send({ op: 'pause', value: true });
   release();
   show('#pointer', false);
@@ -255,7 +284,7 @@ function lobby() {
   panel(
     '多人联机',
     'CO-OP   /   1 – 4',
-    '<label>你的名字<input id="nickname" placeholder="访客" maxlength="12" autocomplete="off"></label><label>房间号<input id="code" inputmode="numeric" maxlength="5" placeholder="加入时填写" autocomplete="off"></label><p>创建房间后，将屏幕右上角的五位房间号告诉连接同一服务器的队友。线索、钥匙和机关由全队共享。</p>',
+    '<label>你的名字<input id="nickname" placeholder="访客" maxlength="12" autocomplete="off"></label><label>房间号<input id="code" inputmode="numeric" maxlength="5" placeholder="加入时填写" autocomplete="off"></label><p>创建房间后，将五位房间号告诉连接到同一服务器的队友。等大家到齐后，由队长带队进入老宅。</p>',
     [
       ['创建房间', () => join(false)],
       [
@@ -270,6 +299,60 @@ function lobby() {
     ],
   );
   $('#nickname').value = localStorage.hushName || '';
+}
+function squad({ captain, members }) {
+  mode = 'squad';
+  view = 'squad';
+  const leader = captain === id,
+    pending = members.some((m) => m.offline);
+  const go = () => {
+    if (!leader || pending || ws?.readyState !== WebSocket.OPEN) return;
+    send({ op: 'start' });
+  };
+  panel(
+    '组队大厅',
+    'HUSH   /   CO-OP',
+    `<div id="roster">
+    <div class="invitation"><span>房间号</span><strong id="roomCode"></strong><small>将房间号告知同一服务器的队友</small></div>
+    <div class="lineup"><header>小队成员 <b>${members.length} / 4</b></header><ol></ol></div>
+    <p>${pending ? '有队员正在重连，请稍候。' : leader ? '队员到齐后即可出发。开局后不再接受新成员。' : '等待队长开始游戏，所有队员将一同进入老宅。'}</p>
+  </div>`,
+    [
+      [leader ? '进入游戏' : '等待队长开始', go],
+      [
+        '离开房间',
+        () => {
+          title();
+          lobby();
+        },
+      ],
+    ],
+  );
+  text('#roomCode', code);
+  $('#dialog .primary').disabled = !leader || pending;
+  for (let i = 0; i < 4; i++) {
+    const member = members[i],
+      row = document.createElement('li');
+    row.innerHTML = `<span>0${i + 1}</span><b></b><small></small>`;
+    row.className = !member
+      ? 'vacant'
+      : member.offline
+        ? 'offline'
+        : member.id === captain
+          ? 'captain'
+          : '';
+    row.querySelector('b').textContent = member
+      ? member.name + (member.id === id ? '  ·  你' : '')
+      : '空位';
+    row.querySelector('small').textContent = !member
+      ? '等待加入'
+      : member.offline
+        ? '重连中'
+        : member.id === captain
+          ? '队长'
+          : '已加入';
+    $('#roster ol').append(row);
+  }
 }
 function join(single, joinCode = '') {
   const name = $('#nickname')?.value.trim() || localStorage.hushName || '';
@@ -288,11 +371,12 @@ function join(single, joinCode = '') {
   ended = false;
   id = '';
   flush();
-  lock();
+  if (single) lock();
   connect(joinCode, name);
 }
 function connect(joinCode, name) {
   const retry = !!resumeKey;
+  let firstSnapshot = true;
   ws = new WebSocket((location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/house');
   const socket = ws;
   connectionTimeout = setTimeout(() => {
@@ -306,7 +390,10 @@ function connect(joinCode, name) {
       disconnectedAt ||= performance.now();
       if (performance.now() - disconnectedAt < 13000) {
         flush();
-        note('网络中断，正在恢复房间…', 14);
+        if (mode === 'squad') {
+          text('#error', '网络中断，正在恢复房间…');
+          $('#dialog .primary').disabled = true;
+        } else note('网络中断，正在恢复房间…', 14);
         reconnectTimer = setTimeout(() => connect(code, name), 650);
         return;
       }
@@ -330,13 +417,17 @@ function connect(joinCode, name) {
       clearTimeout(connectionTimeout);
       resumeKey = m.resume;
       disconnectedAt = 0;
-      if (retry) note('已重新连接', 2);
+      if (retry && mode === 'play') note('已重新连接', 2);
       id = m.id;
       code = m.code;
       return;
     }
+    if (m.lobby) {
+      squad(m.lobby);
+      return;
+    }
     if (!m.s || !m.players[id]) return;
-    if (!m.s.lit || !m.s.searched) {
+    if (!m.s.torches || !m.s.packs || !m.players[id].slots) {
       title();
       view = 'fail';
       panel('服务版本不匹配', 'HUSH', '<p>请先重启《寂宅》游戏服务，再刷新页面进入新版房间。</p>', [
@@ -344,11 +435,19 @@ function connect(joinCode, name) {
       ]);
       return;
     }
-    const start = mode === 'joining';
+    const start = mode === 'joining' || mode === 'squad';
     s = m.s;
     players = m.players;
-    const prior = player.hidden;
+    const prior = player.hidden,
+      hadTorch = player.torch;
     player = players[id];
+    if (firstSnapshot || prior !== player.hidden || (!hadTorch && player.torch))
+      selected = player.selected;
+    const climb = m.events.some((e) => e.kind === 'climb' && e.to === id);
+    const reset = firstSnapshot || prior !== player.hidden || climb;
+    localMotion.receive(player, s, now(), reset || (solo && !!view && !start));
+    if (firstSnapshot || !solo || s.monster) remoteMotion.receive(players, s, firstSnapshot);
+    firstSnapshot = false;
     if (prior !== player.hidden) {
       flush();
       yaw = player.yaw;
@@ -357,7 +456,9 @@ function connect(joinCode, name) {
       if (player.hidden) flash();
     }
     if (start) {
+      clearPanel();
       mode = 'play';
+      if (!solo && document.hasFocus()) lock();
       show('#hud');
       show('#pointer', !document.pointerLockElement);
       $('#shade').style.opacity = 0;
@@ -491,7 +592,9 @@ function interact(p) {
   let best = 0.69,
     found = null;
   for (let it of items) {
-    if (it.f !== p.f || s.taken.includes(it.id) || (it.type === 'torch' && p.torch)) continue;
+    if (it.f !== p.f || s.taken.includes(it.id)) continue;
+    if (it.type === 'torch' && (p.torch || zoneOf(p) !== zoneOf(it) || !torchAvailable(it, s))) continue;
+    if (it.type === 'pack' && !canPack(p, it, s)) continue;
     let d = dist(p, it);
     if (d > 2.25) continue;
     const door = it.type === 'door',
@@ -514,6 +617,7 @@ function interact(p) {
     }
     // A note and a drawer can be only 18 cm apart. For small items, the
     // direction of the crosshair must outweigh the distance to the handle.
+    if (it.type === 'pack' && dot < 0.91) continue;
     if ((plate && dot < 0.959) || (search && dot < 0.94)) continue;
     let score =
       dot - (ladder || door || wardrobe ? 0.047 : 0.005) * d + (door ? 0 : plate ? 0.105 : 0.067);
@@ -534,6 +638,7 @@ function interact(p) {
       doors[focus.i].room;
   if (focus?.type === 'wardrobe' && Object.values(players).some((g) => g.hidden === focus.id))
     label = '衣柜已被占用';
+  if (focus?.type === 'pack' && p.backpack) label = '已有背包 · 留给队友';
   if (focus?.type === 'switch') label = (s.lit[focus.zone] ? '关灯' : '开灯') + ' · ' + room(focus);
   const searched = focus?.type === 'search' && s.searched[focus.i] != null;
   let content = searched ? '已搜过' : label ? '<kbd>E</kbd>' + label : '';
@@ -579,7 +684,7 @@ function hud(p) {
   text('#room', onStair(p) ? '木楼梯' : room(p));
   text('#task', player.dead ? '正在旁观　' + p.name : goal(s, p));
   text('#network', solo ? '' : `房间  ${code}   ·   ${Object.keys(players).length}/4`);
-  inventory(p, s);
+  inventory(p, s, player.dead ? p.selected : selected, player.dead);
   const light = lighting(p, s, players),
     dark = light === 'dark';
   const meter = $('#san');
@@ -605,7 +710,8 @@ function hud(p) {
   show('#stunned', stunned);
   if (stunned) text('#stunned', `眩晕　${Math.ceil(s.monster.stunUntil - s.time)} s`);
   show('#charge', p.torch);
-  text('#charge span', Math.ceil(p.charge) + '%');
+  text('#charge span', `${Math.ceil((p.charge * BATTERY_SECONDS) / 100)} s`);
+  $('#charge').classList.toggle('low', p.charge < 15);
   $('#noise').style.setProperty('--meter', Math.floor(100 * p.meter) + '%');
   $('#noise').style.color = p.meter > 0.7 ? '#d86c4d' : '#e5deca';
   if (now() > toastEnd) $('#toast').style.opacity = 0;
@@ -648,10 +754,63 @@ window.addEventListener('beforeunload', (e) => {
     e.returnValue = true;
   }
 });
+function canEquip() {
+  return (
+    mode === 'play' &&
+    !view &&
+    !ended &&
+    !lostGraphics &&
+    !player.dead &&
+    !player.hidden &&
+    player.dragAt == null
+  );
+}
+function choose(index) {
+  if (!canEquip() || index >= player.slots.length || index < 0) return;
+  discard = null;
+  selected = index;
+  send({ op: 'select', index });
+  audio.play('tick', 0.24);
+}
+function useSelected(remove = false) {
+  if (!canEquip()) return;
+  const kind = player.slots[selected],
+    arg = { index: selected, kind };
+  if (!kind) return note('空位　·　滚轮或数字键切换物品', 1.35);
+  if (remove) {
+    if (kind === 'torch') return note('手电筒不可丢弃', 1.35);
+    if (discard?.kind !== kind || discard.index !== selected || discard.until < now()) {
+      discard = { ...arg, until: now() + 2 };
+      return note(`再次按 G 丢弃${gear[kind].name}　·　不可找回`, 2);
+    }
+  }
+  discard = null;
+  act(remove ? 'discard' : 'slot', arg);
+}
+let wheelDelta = 0,
+  lastScroll = 0;
+window.addEventListener(
+  'wheel',
+  (e) => {
+    if (!canEquip() || !e.deltaY || e.ctrlKey) return;
+    e.preventDefault();
+    const delta = e.deltaY * (e.deltaMode === 0 ? 1 : 40),
+      t = now();
+    if (t - lastScroll > 0.2 || delta * wheelDelta < 0) wheelDelta = 0;
+    lastScroll = t;
+    wheelDelta += delta;
+    if (Math.abs(wheelDelta) < 24) return;
+    const count = player.slots.length;
+    choose((selected + Math.sign(wheelDelta) + count) % count);
+    wheelDelta = 0;
+  },
+  { passive: false },
+);
 canvas.onpointerdown = (e) => {
   if (mode === 'play' && !view) {
     drag = true;
     if (!document.pointerLockElement) lock();
+    else if (e.button === 0) useSelected();
   }
 };
 window.addEventListener('pointerup', () => (drag = false));
@@ -695,7 +854,10 @@ window.addEventListener('keydown', (e) => {
   if (k === 'Escape' && !e.repeat) {
     e.preventDefault();
     if (ended) return;
-    if (mode === 'title') title();
+    if (mode === 'squad' || mode === 'joining') {
+      title();
+      if (!solo) lobby();
+    } else if (mode === 'title') title();
     else if (mode === 'play') {
       if (!view) pause();
       else if (['guide', 'settings'].includes(view)) pause();
@@ -720,12 +882,12 @@ window.addEventListener('keydown', (e) => {
     return;
   }
   if (k === 'KeyE' && focus) act('use', { id: focus.id });
-  if (k === 'KeyF' || k === 'Digit1') act('flash');
-  if (k === 'KeyR' || k === 'Digit2') act('battery');
-  if (k === 'KeyQ' || k === 'Digit3') act('wind');
-  if (k === 'Digit4') act('calm');
-  if (k === 'Digit5') act('heal');
-  if (k === 'Digit6') act('stun');
+  if (/^Digit[0-9]$/.test(k)) choose((Number(k.slice(-1)) + 9) % 10);
+  if (k === 'KeyF') act('flash');
+  if (k === 'KeyR') act('battery');
+  if (k === 'KeyQ') act('wind');
+  if (k === 'KeyX') useSelected();
+  if (k === 'KeyG') useSelected(true);
   if (['KeyJ', 'Tab'].includes(k)) read();
 });
 window.addEventListener('keyup', (e) => {
@@ -745,7 +907,13 @@ function frame() {
     return;
   }
   if (!view || !solo || view === 'ending') clock += dt;
-  let p = player.dead ? Object.values(players).find((o) => !o.dead) || player : player;
+  const remote =
+    menu || (solo && !s.monster) ? { players, state: s } : remoteMotion.sample(dt, id, players, s);
+  const p = player.dead
+    ? Object.values(remote.players).find((o) => !o.dead) || player
+    : menu || (solo && view) || ended
+      ? player
+      : (localMotion.sample(t) ?? player);
   let danger = s.monster && s.monster.mode !== 'stunned' ? clamp(1 - dist(p, s.monster) / 8, 0, 1) : 0;
   if (menu) {
     cam.position.set(
@@ -767,7 +935,10 @@ function frame() {
       target.set(closet.cx + 0.184 * closet.nz, altitude(p) + 1.57, closet.cz - 0.184 * closet.nx);
       eye.copy(target);
     } else target.set(p.x, altitude(p) + stance + p.foot, p.z);
-    eye.lerp(target, target.distanceTo(eye) > 1.6 ? 1 : 1 - Math.exp(-dt * 31));
+    // Horizontal inertia is part of the shared movement simulation. Only the
+    // camera height needs additional damping for stair edges and landings.
+    if (Math.abs(target.y - eye.y) > 0.9) eye.y = target.y;
+    eye.set(target.x, damp(eye.y, target.y, 31, dt), target.z);
     cam.position.copy(eye);
     cam.position.y +=
       Math.sin(bob * 2) * walk * 0.029 +
@@ -811,7 +982,7 @@ function frame() {
     if (!view && !ended) hud(p);
   }
   cam.updateProjectionMatrix();
-  world.update(clock, dt, p, s, players, menu, prefs.quality);
+  world.update(clock, dt, p, remote.state, remote.players, menu, prefs.quality);
   audio.update(t, p, danger, s.monster ? spatial(s.monster)[1] : 0, room(p), menu);
   app.render(
     world.scene,

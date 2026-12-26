@@ -12,6 +12,7 @@ import {
   stairs,
   wells,
   items,
+  torchAvailable,
   decor,
   lights,
   portraits,
@@ -264,7 +265,17 @@ export async function makeWorld(progress, quality = 1) {
       models.listener = (await gltf.loadAsync(rel + 'listener.glb')).scene;
     },
     async () => {
-      models.avatar = (await gltf.loadAsync(rel + 'wayfarer.glb')).scene;
+      // Share the same canvas and brass geometries between floor pickups
+      // and the parts bound to a teammate's skeleton. No extra GLB download.
+      const asset = await gltf.loadAsync(rel + 'wayfarer.glb?v=13');
+      models.avatar = asset.scene;
+      models.pack = new T.Group();
+      const parts = asset.parser.json.meshes[0].extras.packPrimitives;
+      models.avatar.traverse((o) => {
+        if (!o.isSkinnedMesh || !parts.includes(asset.parser.associations.get(o)?.primitives)) return;
+        o.userData.equipment = true;
+        mesh(models.pack, o.geometry, o.material, 0, -0.999, 0.13);
+      });
     },
     ...Object.entries(names).map(([k, v]) => async () => {
       let obj = (await gltf.loadAsync(rel + v + '/' + v + '.gltf')).scene;
@@ -862,10 +873,15 @@ export async function makeWorld(progress, quality = 1) {
       continue;
     }
     let g = group(floors[f], x, y, z, a);
+    g.userData.item = it;
     toggles[id] = g;
+    if (type === 'pack') {
+      model(g, 'pack', 0, 0.012 - y, 0, 0, 1.11);
+      plane(g, smudge, 0, 0.015 - y, -0.06, 0.94, 0.77, 0, true);
+    }
     if (type === 'torch') {
-      let torch = model(g, 'torch', 0, -0.063, 0.014, R + 0.36);
-      torch.scale.setScalar(1.12);
+      model(g, 'torch', 0, -0.072, 0, 0, 1.03);
+      plane(g, smudge, 0, -0.073, 0, 0.245, 0.5, 0, true);
     }
     if (type === 'note') {
       plane(g, papers[1], 0, 0, 0, 0.228, 0.285, -0.13, true);
@@ -951,9 +967,10 @@ export async function makeWorld(progress, quality = 1) {
       new T.OctahedronGeometry(0.023),
       basic(0xffdfab, 2.3),
       0,
-      ['mark', 'safe', 'box'].includes(type) ? 0.4 : 0.174,
+      ['mark', 'safe', 'box'].includes(type) ? 0.4 : type === 'pack' ? 0.39 : 0.174,
       type === 'box' ? 0.3 : 0.042,
     );
+    if (type === 'torch') sp.position.y = 0.125;
     sp.userData.item = it;
     sparks.push(sp);
   }
@@ -1318,6 +1335,7 @@ export async function makeWorld(progress, quality = 1) {
       smudge,
       remoteLamps,
     );
+  const pickups = Object.values(toggles);
   const decoy = toggles.wind0.clone();
   scene.add(decoy);
   decoy.children.at(-1).visible = false;
@@ -1394,18 +1412,24 @@ export async function makeWorld(progress, quality = 1) {
       keyRing.scale.setScalar(1 - T.MathUtils.smoothstep(collect, 0.46, 1));
       for (const h of breakerHandles)
         h.position.y = T.MathUtils.damp(h.position.y, state.power ? 0.048 : -0.046, 16, dt);
-      for (let [id, o] of Object.entries(toggles))
-        o.visible = menu || !(state.taken.includes(id) || (id === 'torch' && p.torch));
+      for (const o of pickups) {
+        const it = o.userData.item;
+        if (it.type === 'torch') o.visible = menu ? it.id === 'torch' : torchAvailable(it, state);
+        else if (it.type === 'pack')
+          o.visible = !menu && state.packs.includes(it.id) && !state.taken.includes(it.id);
+        else o.visible = menu || !state.taken.includes(it.id);
+      }
       for (let o of sparks) {
         o.rotation.y = t * 2.4;
-        o.scale.setScalar(0.89 + Math.sin(4 * t) * 0.24);
         const it = o.userData.item;
+        o.scale.setScalar((it.type === 'torch' ? 0.55 : 1) * (0.89 + Math.sin(4 * t) * 0.24));
         const clear = state.lit[zoneOf(it)] || p.light;
         o.material.color.setHex(0xffdfab).multiplyScalar(clear ? 1.65 : 0.28);
         o.visible =
           !menu &&
           (clear || Math.hypot(p.x - it.x, p.z - it.z) < 2.3) &&
           !(
+            (it.type === 'torch' && p.torch) ||
             (it.type === 'mark' && state.marks[it.i]) ||
             (it.type === 'box' && state.power) ||
             (it.type === 'safe' && state.key)
@@ -1479,10 +1503,7 @@ export async function makeWorld(progress, quality = 1) {
         stalker.pose(t * 0.38, 0);
       } else if (m) {
         let goal = new V(m.x, altitude(m), m.z);
-        stalker.root.position.lerp(
-          goal,
-          stalker.root.position.distanceTo(goal) > 1 ? 1 : 1 - Math.exp(-dt * 20),
-        );
+        stalker.root.position.copy(goal);
         stalker.root.rotation.y = m.yaw;
         const reach = m.mode === 'extract' ? 1 : clamp(1 - (state.time - (m.strike ?? -1)) * 2.5, 0, 1);
         if (m.mode === 'stunned') stalker.pose(t, 0, 0, true);

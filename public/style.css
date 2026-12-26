@@ -383,7 +383,7 @@ article b {
 #network,
 #charge,
 #noise,
-#bag,
+#equipment,
 #toast,
 #aim,
 #pointer,
@@ -418,7 +418,7 @@ article b {
   font-size: 12px;
   white-space: pre-line;
 }
-#bag,
+#equipment,
 #toast,
 #aim,
 #pointer {
@@ -463,14 +463,17 @@ kbd {
   background: transparent;
   border: 1px solid #fbe3ab;
 }
-#bag {
+#equipment {
   bottom: 4.5%;
+}
+#bag {
   display: flex;
   align-items: center;
+  justify-content: center;
   gap: 6px;
 }
 #bag > div {
-  width: min(6.3vw, clamp(44px, 7vh, 76px));
+  width: min(5.65vw, clamp(44px, 7vh, 76px));
   aspect-ratio: 1.1;
   background: #0608076b;
   border: 1px solid #d8c7ae40;
@@ -479,19 +482,12 @@ kbd {
   position: relative;
   color: #fff3d7;
 }
-#bag span,
-#bag small {
+#bag span {
   position: absolute;
   font: 12px Georgia;
   left: 5px;
   top: 3px;
   opacity: 0.73;
-}
-#bag small {
-  bottom: 4px;
-  right: 4px;
-  top: auto;
-  left: auto;
 }
 #bag svg {
   width: 49%;
@@ -499,7 +495,7 @@ kbd {
   stroke-width: 1.32;
 }
 #bag .empty {
-  color: #c8c3ab44;
+  color: #c8c3ab73;
 }
 #bag .active {
   border-color: #f1d8a194;
@@ -584,7 +580,7 @@ kbd {
   footer {
     bottom: 2.8%;
   }
-  #bag {
+  #equipment {
     bottom: 3%;
   }
 }
@@ -731,8 +727,7 @@ kbd {
   #bag {
     gap: 4px;
   }
-  #bag span,
-  #bag small {
+  #bag span {
     font-size: 10px;
   }
 }
@@ -742,5 +737,239 @@ kbd {
   }
   #party {
     top: calc(5% + 58px);
+  }
+}
+
+#bag .extra {
+  border-style: dashed;
+  border-color: #a7c9ac77;
+}
+#bag .extra:nth-child(7) {
+  margin-left: 5px;
+}
+#bag .chosen {
+  border: 1px solid #ecd299;
+  background: linear-gradient(#eadabc12, #d2ae703b);
+  box-shadow:
+    inset 0 -2px 0 #e9c488,
+    0 2px 14px #dcbb7b1c;
+}
+#bag .chosen span {
+  opacity: 1;
+  color: #f3d59e;
+}
+#carrying,
+#evidence {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  color: #cfc4b3;
+  font-size: 12px;
+  letter-spacing: 0.055em;
+}
+#carrying {
+  justify-content: center;
+  margin-bottom: 8px;
+  font:
+    13px Georgia,
+    'Microsoft YaHei';
+}
+#carrying b {
+  font: 14px 'Microsoft YaHei';
+  color: var(--paper);
+  border-left: 1px solid #e4d7ba61;
+  padding-left: 12px;
+  margin-left: 6px;
+}
+#carrying small {
+  font: 12px 'Microsoft YaHei';
+  color: #cec5b0;
+}
+#carrying.equipped i {
+  color: #b8e1bc;
+}
+#evidence {
+  position: absolute;
+  right: 4%;
+  bottom: calc(6.15% + 42px);
+  font:
+    13px Georgia,
+    'Microsoft YaHei';
+}
+#evidence svg {
+  margin-left: 5px;
+  color: #e1c294;
+}
+#charge.low {
+  color: #f2946f;
+}
+#dialog:has(#roster) {
+  width: min(638px, 93vw);
+  padding: 18px;
+}
+#dialog:has(#roster) h1 {
+  margin-bottom: 18px;
+  font-size: clamp(27px, 4.5vh, 43px);
+}
+#roster {
+  display: grid;
+  grid-template-columns: 43% 57%;
+  align-items: center;
+  margin: 0 auto;
+}
+#roster .invitation {
+  display: grid;
+  justify-items: center;
+  gap: 11px;
+  text-align: center;
+  padding: 32px 18px 32px 0;
+  border-right: 1px solid #d6b68138;
+}
+.invitation span {
+  font: 14px 'Microsoft YaHei';
+  letter-spacing: 0.3em;
+  color: #d4bd97;
+}
+#roomCode {
+  font: normal clamp(29px, 4.3vw, 50px) Georgia;
+  letter-spacing: 0.12em;
+  color: #efd7af;
+  user-select: text;
+  cursor: text;
+  line-height: 1.22;
+}
+.invitation small,
+#roster p {
+  color: #b4aca0;
+  font: 12px/1.7 'Microsoft YaHei';
+  letter-spacing: 0.07em;
+}
+#roster .lineup {
+  padding: 6px 0 6px 30px;
+}
+#roster header {
+  display: flex;
+  justify-content: space-between;
+  font: 15px 'Microsoft YaHei';
+  margin-bottom: 10px;
+}
+#roster header b {
+  font: italic 17px Georgia;
+}
+#roster ol {
+  padding: 0;
+  margin: 0;
+}
+#roster li {
+  display: grid;
+  grid-template-columns: 28px 1fr auto;
+  align-items: center;
+  gap: 6px;
+  border-bottom: 1px solid #d6b68124;
+  padding: 11px 0;
+}
+#roster li span {
+  font: italic 14px Georgia;
+  color: #ac9d86;
+}
+#roster li b {
+  font: 14px 'Microsoft YaHei';
+  letter-spacing: 0.03em;
+  color: #e9e1d5;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+#roster li small {
+  font: 12px 'Microsoft YaHei';
+  color: #a1cbb0;
+}
+#roster li.captain small {
+  color: #e8bf7d;
+}
+#roster li.offline small {
+  color: #df8b73;
+}
+#roster li.vacant {
+  opacity: 0.46;
+}
+#roster li.vacant small {
+  color: #bbb6ac;
+}
+#roster p {
+  grid-column: 1/-1;
+  text-align: center;
+  margin: 20px 0 0;
+  padding: 13px 0 0;
+  border-top: 1px solid #d6b68133;
+}
+#dialog:has(#roster) button {
+  max-width: 350px;
+  margin-left: auto;
+  margin-right: auto;
+}
+#dialog:has(#roster) button:disabled {
+  filter: grayscale(0.85);
+  opacity: 0.72;
+  cursor: default;
+}
+@media (max-width: 960px) {
+  #evidence {
+    bottom: calc(5% + min(7vw, 84px) + 32px);
+    font-size: 11px;
+  }
+  #carrying {
+    font-size: 11px;
+  }
+  #carrying small {
+    font-size: 10px;
+  }
+}
+@media (max-width: 580px) {
+  #roster {
+    display: block;
+  }
+  #roster .invitation {
+    padding: 0 0 16px;
+    border: 0;
+    gap: 1px;
+  }
+  #roster .lineup {
+    padding: 0;
+  }
+  #roster p {
+    margin-top: 12px;
+  }
+  #roster li {
+    padding: 7px 0;
+  }
+  #dialog:has(#roster) {
+    padding: 6px;
+  }
+  #bag span {
+    left: 2px;
+    top: 1px;
+    font-size: 9px;
+  }
+  #bag {
+    gap: 2px;
+  }
+  #evidence {
+    max-width: 39vw;
+    justify-content: flex-end;
+  }
+  #equipment {
+    bottom: 2%;
+  }
+  #carrying {
+    margin-bottom: 3px;
+  }
+  #noise,
+  #charge {
+    bottom: calc(7vw + 44px);
+  }
+  #san,
+  #evidence {
+    bottom: calc(7vw + 71px);
   }
 }

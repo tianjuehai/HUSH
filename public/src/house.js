@@ -1,5 +1,10 @@
+import { gear, newSlots, consume, store, BONUS_SLOTS, BATTERY_SECONDS } from './gear.js';
 import {
   atDoors,
+  packSites,
+  deskTorches,
+  torchAvailable,
+  canPack,
   zoneOf,
   containers,
   inReach,
@@ -26,13 +31,6 @@ export const RUN_SPEED = 4.35,
   SAN_DAMAGE_SECONDS = 10,
   STUN_SECONDS = 5,
   STUN_RADIUS = 3;
-export const supplies = {
-  calm: '镇静剂　4 使用',
-  heal: '急救药　5 使用',
-  stun: '震荡器　6 使用',
-  cells: '备用电池　R 使用',
-  winds: '发条响器　Q 放置',
-};
 // Draw once, without replacement, and never put the unopened loot table in
 // the public snapshot. The first desk teaches the search mechanic.
 function stock(random) {
@@ -40,8 +38,8 @@ function stock(random) {
   const intro = containers.find((it) => zoneOf(it) === zoneOf(spawn) && it.furniture === 'desk');
   loot[intro.i] = 'calm';
   const floors = [
-    ['cells', 'heal', 'stun', 'winds'],
-    ['cells', 'calm', 'heal'],
+    ['cell', 'heal', 'stun', 'wind'],
+    ['cell', 'calm', 'heal'],
     ['calm', 'stun'],
   ];
   floors.forEach((goods, f) => {
@@ -61,7 +59,7 @@ export function lighting(p, s, players) {
   if (p.light && p.charge > 0) return 'torch';
   for (const g of Object.values(players)) {
     if (
-      g !== p &&
+      g.id !== p.id &&
       !g.dead &&
       !g.hidden &&
       g.light &&
@@ -87,18 +85,18 @@ export function newPlayer(id, name) {
     name,
     crouch: false,
     light: false,
-    torch: false,
+    get torch() {
+      return this.slots.includes('torch');
+    },
+    slots: newSlots(),
+    selected: 0,
+    backpack: false,
     charge: 100,
-    cells: 1,
-    winds: 0,
     dead: false,
     hp: MAX_HP,
     san: MAX_SAN,
     sanFraction: 0,
     darkTime: 0,
-    calm: 0,
-    heal: 0,
-    stun: 0,
     hidden: '',
     exposed: false,
     dragAt: null,
@@ -112,9 +110,9 @@ export function newPlayer(id, name) {
     pitch: -0.1,
   };
 }
-export function move(p, input, dt, state) {
+export function move(p, input, dt, state, jump = input.jump) {
   if (p.dead || p.hidden || p.dragAt != null) return;
-  const { fw = 0, rt = 0, run, crouch, jump } = input,
+  const { fw = 0, rt = 0, run, crouch } = input,
     prior = p.foot;
   p.crouch = !!crouch || (p.crouch && blocked(p.f, p.x, p.z, state, false, p.foot));
   const top = p.crouch ? 1.05 : run ? RUN_SPEED : 2.36;
@@ -230,6 +228,8 @@ export class House {
     this.state = {
       open: doors.map((d) => [1, 2, 3, 4, 6, 7, 9, 10, 11].includes(d.i)),
       taken: [],
+      packs: [],
+      torches: [],
       lit: Array.from({ length: 15 }, (_, i) => i === zoneOf(spawn)),
       searched: containers.map(() => null),
       fuse: false,
@@ -246,6 +246,7 @@ export class House {
     this.players = {};
     this.code = Array.from({ length: 3 }, () => 1 + Math.floor(random() * 9)).join('');
     this.loot = stock(random);
+    this.random = random;
     this.events = [];
     this.clock = 0;
     this.patrol = 0;
@@ -255,6 +256,22 @@ export class House {
     this.seen = 0;
     this.noise = 0;
     this.ring = 0;
+  }
+  // Freeze the draw at launch. Reconnects and departures never reroll it.
+  start() {
+    if (this.state.packs.length) return;
+    const available = packSites.slice();
+    for (const player of Object.values(this.players)) {
+      if (player.offline) continue;
+      const [site] = available.splice(Math.floor(this.random() * available.length), 1);
+      this.state.packs.push(site.id);
+    }
+    this.state.torches = deskTorches.slice(0, this.state.packs.length).map((it) => it.id);
+  }
+  select(id, index) {
+    const p = this.players[id];
+    if (!p || p.dead || p.hidden || p.dragAt != null || this.state.lost || this.state.won) return;
+    if (Number.isInteger(index) && index >= 0 && index < p.slots.length) p.selected = index;
   }
   add(id, name) {
     const guest = newPlayer(id, name);
@@ -316,14 +333,26 @@ export class House {
       this.emit('wardrobe', '', '', p);
       return;
     }
+    const full = () => tell('物品栏已满　·　使用物品或连按两次 G 丢弃消耗品');
+    if (verb === 'slot' || verb === 'discard') {
+      const kind = p.slots[p.selected];
+      if (!kind || arg?.index !== p.selected || arg?.kind !== kind) return;
+      if (verb === 'discard') {
+        if (kind === 'torch') return tell('不能丢弃手电筒');
+        consume(p, kind);
+        return tell('已丢弃' + gear[kind].name);
+      }
+      verb = gear[kind].verb;
+    }
     if (verb === 'calm' || verb === 'heal') {
       const calm = verb === 'calm',
         key = calm ? 'san' : 'hp',
         max = calm ? MAX_SAN : MAX_HP;
-      if (!p[verb]) return tell(calm ? '没有镇静剂　·　试试搜索抽屉' : '没有急救药　·　试试搜索柜子');
+      if (!p.slots.includes(verb))
+        return tell(calm ? '没有镇静剂　·　试试搜索抽屉' : '没有急救药　·　试试搜索柜子');
       if (p[key] >= max) return tell(calm ? '理智已满' : '生命已满');
       const gain = Math.min(max - p[key], calm ? 40 : 1);
-      p[verb]--;
+      consume(p, verb);
       p[key] += gain;
       if (calm) {
         p.darkTime = 0;
@@ -333,7 +362,7 @@ export class House {
       return;
     }
     if (verb === 'stun') {
-      if (!p.stun) return tell('没有震荡器　·　试试搜索柜子');
+      if (!p.slots.includes('stun')) return tell('没有震荡器　·　试试搜索柜子');
       const m = s.monster;
       if (
         !m ||
@@ -342,7 +371,7 @@ export class House {
       )
         return tell('范围内没有目标　·　需在 3 米内且无遮挡');
       if (m.mode === 'stunned') return tell('它仍在眩晕中');
-      p.stun--;
+      consume(p, 'stun');
       m.mode = 'stunned';
       m.stunUntil = this.clock + STUN_SECONDS;
       this.seen = this.until = this.nextPath = 0;
@@ -359,17 +388,16 @@ export class House {
       return;
     }
     if (verb === 'battery') {
-      if (!p.torch || !p.cells || p.charge >= 99)
-        return tell(!p.torch ? '还没有手电筒' : !p.cells ? '没有备用电池' : '电量充足');
-      p.cells--;
+      if (!p.torch || !p.slots.includes('cell') || p.charge >= 99)
+        return tell(!p.torch ? '还没有手电筒' : !p.slots.includes('cell') ? '没有备用电池' : '电量充足');
+      consume(p, 'cell');
       p.charge = 100;
       p.light = true;
       pick('换上了新电池');
       return;
     }
     if (verb === 'wind') {
-      if (!p.winds) return tell('没有发条响器');
-      p.winds--;
+      if (!consume(p, 'wind')) return tell('没有发条响器');
       s.decoy = { x: p.x, z: p.z, f: p.f, start: this.clock + 2, end: this.clock + 10 };
       pick('两秒后会响，快离开这里');
       return;
@@ -383,6 +411,15 @@ export class House {
       this.sound(p, 2);
     };
     switch (it.type) {
+      case 'pack': {
+        if (!canPack(p, it, s)) return;
+        if (p.backpack) return tell('已经装备背包，留给队友吧');
+        take();
+        p.backpack = true;
+        p.slots.push(...Array(BONUS_SLOTS).fill(null));
+        pick('已装备帆布背包　·　容量扩至 10 格');
+        break;
+      }
       case 'switch': {
         if (!inReach(p, it, s)) return;
         s.lit[it.zone] = !s.lit[it.zone];
@@ -393,13 +430,15 @@ export class House {
       case 'search': {
         if (!inReach(p, it, s)) return;
         if (s.searched[it.i] != null) return tell('已经搜过了');
+        const supply = this.loot[it.i];
+        // Don't consume the shared search or its contents when no space is left.
+        const slot = supply && store(p, supply);
+        if (supply && !slot) return full();
         s.searched[it.i] = this.clock;
         this.emit('drawer', '', '', it);
         this.sound(p, 4.3);
-        const supply = this.loot[it.i];
         if (!supply) return tell('里面是空的');
-        p[supply]++;
-        pick('找到' + supplies[supply]);
+        pick(`找到${gear[supply].name}　·　第 ${slot} 格`);
         break;
       }
       case 'wardrobe': {
@@ -456,23 +495,27 @@ export class House {
         this.sound(p, 5);
         break;
       }
-      case 'torch':
-        if (!p.torch) {
-          p.torch = p.light = true;
-          pick('已装备手电筒　F 开关　R 换电池');
-        }
+      case 'torch': {
+        if (p.torch || !torchAvailable(it, s) || zoneOf(p) !== zoneOf(it)) return;
+        const slot = store(p, 'torch');
+        if (!slot) return full();
+        take();
+        p.light = true;
+        p.selected = slot - 1;
+        pick('已装备手电筒　F 开关　R 换电池');
         break;
+      }
       case 'note':
         this.emit('note', '', id);
         break;
       case 'cell':
+        if (!store(p, 'cell')) return full();
         take();
-        p.cells++;
         pick('备用电池 +1');
         break;
       case 'wind':
+        if (!store(p, 'wind')) return full();
         take();
-        p.winds++;
         pick('发条响器 +1　Q 放置');
         break;
       case 'fuse':
@@ -540,7 +583,7 @@ export class House {
     p.san -= loss;
     p.sanFraction = loss - elapsed;
     if (p.san + loss > 20 && p.san <= 20 && p.san > 0)
-      this.emit('notice', '理智过低　·　打开房灯或按 4 服用镇静剂', p.id);
+      this.emit('notice', '理智过低　·　打开房灯或选中镇静剂使用', p.id);
     if (p.san > 0) return;
     if (loss) this.emit('notice', '理智耗尽　·　黑暗中每 10 秒失去一格生命', p.id);
     p.darkTime += Math.max(0, -p.sanFraction);
@@ -584,9 +627,9 @@ export class House {
     }
     // Count only the unlit part of a tick when a battery runs dry. Splitting
     // at the earliest expiry also keeps another player's shared light exact.
-    const drain = 0.42;
+    const drain = 100 / BATTERY_SECONDS;
     const expiring = live
-      .filter((p) => p.light && p.charge <= drain * dt)
+      .filter((p) => p.light && p.charge <= drain * dt + 1e-9)
       .sort((a, b) => a.charge - b.charge);
     let elapsed = 0;
     for (const p of expiring) {

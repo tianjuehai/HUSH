@@ -178,8 +178,22 @@ art(0, -5.96, 3.69, R, 1, 1.32);
 bulb(0, -4.49, 0.65, 5.8, 0xffb160, 1.144, 'lamp');
 bulb(0, -3.38, 3.44, 8.4);
 bulb(0, -2, 5.48, 4, 0x89b0bc, 1.48, 'floor');
-item('letter', 'note', '阅读遗书', 0, -3.93, 0.84, 0.84);
-item('torch', 'torch', '拿起手电筒', 0, -3.41, 0.82, 0.88, 0.17);
+item('letter', 'note', '阅读遗书', 0, -3.99, 0.82, 0.84);
+// The right side of the 1.56 m desk fits four 10 cm wide flashlight bodies.
+// Their lenses point towards the player and the letter stays unobstructed.
+export const deskTorches = [];
+for (const [id, x, z, a] of [
+  ['torch', -3.41, 0.77, -0.04],
+  ['torch1', -3.576, 0.752, 0.06],
+  ['torch2', -3.245, 0.748, 0.07],
+  ['torch3', -3.745, 0.773, -0.08],
+]) {
+  item(id, 'torch', '拿起手电筒', 0, x, z, 0.885, a);
+  deskTorches.push(items.at(-1));
+}
+export function torchAvailable(it, state) {
+  return state.torches.includes(it.id) && !state.taken.includes(it.id);
+}
 // Dining room and kitchen
 prop(0, 'cabinet', -5.58, -3.94, R);
 prop(0, 'desk', -3.8, -2.72, 0.04, 1.05);
@@ -291,6 +305,37 @@ for (let [i, f, x, z, a, index, name] of [
     1.34,
     a,
     { i, title: name },
+  );
+}
+// Clear floor patches, outside the living room and off all stair/ladder
+// openings. Only the IDs drawn by the server at departure exist in a run.
+export const packSites = [];
+for (const [f, x, z, a] of [
+  [0, -5.37, -5.59, -2.0],
+  [0, 4.31, -1.13, -0.25],
+  [0, 3.67, 3.9, 1.34],
+  [0, 0.85, -0.36, 1.6],
+  [1, -3.32, -1.81, 0.14],
+  [1, 3.38, -4.55, 3.38],
+  [1, -4.68, 2.43, -1.26],
+  [1, 3.76, 0.6, 2.8],
+  [1, -0.82, 5.57, -0.82],
+  [2, -4.92, -5.53, 3.04],
+  [2, 3.37, -1.17, 0.15],
+  [2, -4.11, 4.55, -0.73],
+  [2, 4.85, 1.25, 2.16],
+  [2, -0.78, 4.8, -1.2],
+]) {
+  item('pack' + packSites.length, 'pack', '装备帆布背包 · +4 格', f, x, z, 0.27, a);
+  packSites.push(items.at(-1));
+}
+export function canPack(p, it, s) {
+  return (
+    s.packs.includes(it.id) &&
+    !s.taken.includes(it.id) &&
+    zoneOf(p) === zoneOf(it) &&
+    Math.hypot(p.x - it.x, p.z - it.z) < 1.65 &&
+    line(p, it, s)
   );
 }
 // Switch plates sit clear of swinging leaves, pictures and wardrobes. Both

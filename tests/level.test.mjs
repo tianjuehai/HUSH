@@ -43,6 +43,7 @@ test('closed door, shared inventory, optional battery and private torches', () =
   let g = new House(),
     a = g.add('a', 'Alpha'),
     b = g.add('b', 'Beta');
+  g.start();
   let use = (id, arg) => g.action(id, 'use', { id: arg });
   assert(blocked(0, -1.32, -3.32, g.state));
   use('a', 'door0');
@@ -59,7 +60,7 @@ test('closed door, shared inventory, optional battery and private torches', () =
   b.charge = 1;
   g.action('b', 'battery');
   assert.equal(b.charge, 100);
-  assert.equal(b.cells, 0);
+  assert(!b.slots.includes('cell'));
   Object.assign(b, { x: 3.8, z: -5, f: 1 });
   use('b', 'box');
   assert.equal(g.events.at(-1).kind, 'confirm');
@@ -120,6 +121,7 @@ test('complete escape via inputs only, including the two ladders and a decoy', (
   let g = new House(),
     p = g.add('a', 'visitor'),
     s = g.state;
+  g.start();
   const list = [
     [-3.67, 2.13],
     'torch',

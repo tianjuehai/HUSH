@@ -1,4 +1,6 @@
+import { gear, BASE_SLOTS } from './gear.js';
 const paths = {
+  pack: 'M9 5V3h6v2M6 20H3v-8h2m13 8h3v-8h-2M5 9a4 4 0 0 1 4-4h6a4 4 0 0 1 4 4v12H5zM5 10h14M8 21v-7h8v7m-6-5h4',
   enter: 'M3 21V4l11-2v19M3 21h18M8 12h13m-4-4 4 4-4 4M14 5h5v3',
   team: 'M15 20v-2a5 5 0 0 0-5-5H7a5 5 0 0 0-5 5v2M8.5 3a3.8 3.8 0 1 1 0 7.6 3.8 3.8 0 1 1 0-7.6M16 3a4 4 0 0 1 0 7.6m1 2.4a5 5 0 0 1 5 5v2',
   gear: 'M10 2h4l.5 2.5 2 .9L19 4l2 3-1.5 2.3.5 1.5 2 .7V15l-2.5.3-.9 1.6 1.2 2.2-3 2-2.2-1.3-1.5.3-.6 2H9l-.6-2.6-1.6-.9L4.5 20 2 17l1.7-2.6-.5-1.6L1.5 12l.6-3 2.4-.6.9-1.7L4.6 5l2.9-2 1.7 1.4L10 2M12 8.3a3.7 3.7 0 1 0 .01 7.4 3.7 3.7 0 1 0-.01-7.4',
@@ -53,14 +55,15 @@ export function guide(close) {
       ['跳跃 / 交互', 'Space  /  E'],
       ['手电筒 / 换电池', 'F  /  R'],
       ['放下发条响器', 'Q'],
-      ['镇静剂 +40 SAN / 急救药 +1 生命', '4  /  5'],
-      ['震荡器 · 3 米内眩晕 5 秒', '6'],
+      ['切换物品', '滚轮 / 1 – 6'],
+      ['使用选中物品', '左键 / X'],
+      ['丢弃选中的消耗品', '连按两次 G'],
       ['查阅遗书与线索', 'Tab 或 J'],
       ['暂停 / 返回', 'Esc'],
     ]
       .map(([t, k]) => `<div class="binding">${t}<b>${k}</b></div>`)
       .join('') +
-      '<p>按 E 操作门旁开关、搜索抽屉和木柜。黑暗中每秒消耗 1 SAN，手电使理智稳定，开房灯每秒恢复 1 点。理智耗尽后，在黑暗中每 10 秒失去一格生命。</p><p>左下耳朵显示脚步声。按 C 蹲行，避免 Ctrl + W 关闭网页。普通攻击三次致死。按 E 进出百叶衣柜；被目击入柜会被拖出杀死。</p>',
+      '<p>手电和消耗品各占一格，线索和任务物品由全队共享，不占格。找到背包后按 E 装备，容量从 6 格扩到 10 格（7、8、9、0）。每节电池可照明 120 秒。镇静剂恢复 40 SAN，急救药恢复一格生命；震荡器能让 3 米内的追猎者眩晕 5 秒。</p><p>按 E 操作门旁开关、搜索抽屉和木柜。黑暗中每秒消耗 1 SAN，手电使理智稳定，开房灯每秒恢复 1 点。理智耗尽后，在黑暗中每 10 秒失去一格生命。</p><p>左下耳朵显示脚步声。按 C 蹲行，避免 Ctrl + W 关闭网页。普通攻击三次致死。按 E 进出百叶衣柜；被目击入柜会被拖出杀死。</p>',
     [['返回', close]],
   );
 }
@@ -105,35 +108,35 @@ export function journal(s) {
   );
 }
 let prevBag = '';
-export function inventory(p, s) {
+export function inventory(p, s, index, watching) {
   const stamp = [
-    p.torch,
-    p.cells,
+    p.slots.join(':'),
+    index,
     p.light,
+    p.backpack,
     s.fuse,
     s.key,
-    p.winds,
-    p.calm,
-    p.heal,
-    p.stun,
-    s.marks.join(''),
+    s.marks.join(':'),
+    watching,
   ].join('/');
   if (stamp === prevBag) return;
   prevBag = stamp;
-  $('#bag').innerHTML = [
-    ['torch', 'F', +p.torch, p.light],
-    ['cell', 'R', p.cells],
-    ['wind', 'Q', p.winds],
-    ['calm', '4', p.calm],
-    ['heal', '5', p.heal],
-    ['stun', '6', p.stun],
-    ['fuse', '', +s.fuse],
-    ['key', '', +s.key],
-    ['note', 'J', 1],
-  ]
-    .map(
-      ([k, shortcut, n, on]) =>
-        `<div data-item="${k}" class="${n ? (on ? 'active' : '') : 'empty'}"><span>${shortcut}</span>${icon(k)}<small>${['cell', 'wind', 'calm', 'heal', 'stun'].includes(k) ? '×' + n : k === 'note' ? s.marks.filter(Boolean).length + '/3' : ''}</small></div>`,
-    )
+  const current = gear[p.slots[index]];
+  const count = p.slots.filter(Boolean).length;
+  $('#bag').innerHTML = p.slots
+    .map((kind, i) => {
+      const cls = [
+        i === index ? 'chosen' : '',
+        kind ? '' : 'empty',
+        kind === 'torch' && p.light ? 'active' : '',
+        i >= BASE_SLOTS ? 'extra' : '',
+      ].join(' ');
+      return `<div data-item="${kind || ''}" class="${cls}" aria-label="${i + 1} · ${gear[kind]?.name || '空位'}"><span>${(i + 1) % 10}</span>${kind ? icon(kind) : ''}</div>`;
+    })
     .join('');
+  $('#carrying').innerHTML =
+    `<i>${icon('pack')}</i>${count} / ${p.slots.length}<b>${current?.name || '空位'}</b><small>${watching ? '旁观' : current ? '左键 / X · ' + current.hint : '滚轮切换'}</small>`;
+  $('#carrying').classList.toggle('equipped', p.backpack);
+  $('#evidence').innerHTML =
+    `${s.fuse ? icon('fuse') + ' 保险丝' : ''}${s.key ? icon('key') + ' 正门钥匙' : ''}${icon('note')} J　${s.marks.filter(Boolean).length}/3`;
 }
